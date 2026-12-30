@@ -2,7 +2,8 @@
 
 A two-person, terminal-based bot chat. Each developer runs one copy. Telegram
 is the only installed transport. Messages are displayed locally. There is no
-shell execution, Claude session integration, or Master/Worker command protocol.
+shell execution and no Claude session integration. An optional master/worker
+mode labels incoming text; it still executes nothing.
 
 ## Quick start
 
@@ -44,6 +45,32 @@ the scripts. The old invocation also works:
    match both, the group ID and the /msg@YourBot address.
 5. Once both terminals are paired, send a short test in each direction and verify
    the sender ID. The script adds /msg@PeerBot automatically. Type /quit to exit.
+
+## Master/worker mode
+
+Pass `--role master` on one side and `--role worker` on the other. Each side
+announces its role in the group once, and two sides claiming the same role stop
+with an error, so there is exactly one master per pair.
+
+    bash chat.sh --role master "Infrastructure Agents" RemoteBot
+
+The asymmetry is in how text is *read*, not how it is sent:
+
+- A master displays peer text as `(suggestion)`. The worker cannot address the
+  master with anything stronger.
+- A worker displays peer text as `(DIRECTIVE)`, but only after the peer has
+  announced `master`. Until then it shows `(peer role unconfirmed)`.
+
+The label always comes from the local role, never from the message, because the
+peer runs its own copy of this program and can put any text in its own
+messages. A worker that writes `(DIRECTIVE) ...` still arrives at the master
+labelled `(suggestion)`.
+
+What this does not do: it does not execute, schedule or acknowledge anything,
+and it cannot stop a master from choosing to act on a suggestion. The bridge
+only states who said what and in which direction. Any authority to act belongs
+to whatever consumes the terminal output, and must be enforced there. Without
+`--role`, nothing is labelled and behaviour is unchanged.
 
 ## Operational limits
 
