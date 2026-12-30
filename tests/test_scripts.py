@@ -1,6 +1,9 @@
 """Offline checks for the shell entry points, including the curl-pipe bootstrap."""
 import os
 import pathlib
+import pty
+import re
+import select
 import shutil
 import signal
 import subprocess
@@ -15,6 +18,37 @@ MODULES = ["__init__.py", "api.py", "cli.py", "core.py", "telegram.py"]
 needs = unittest.skipUnless(
     shutil.which("bash") and shutil.which("curl") and shutil.which("setsid"),
     "bash, curl and setsid are required")
+
+
+def run_on_a_terminal(command, answers, limit=60.0):
+    """Run `command` under a pty, answering each prompt only once it appears."""
+    pending = list(answers)
+    pid, controller = pty.fork()
+    if pid == 0:                                    # pragma: no cover - child process
+        os.execv("/bin/bash", ["/bin/bash", "-c", command])
+    transcript, status, reaped = "", 0, False
+    deadline = time.monotonic() + limit
+    try:
+        while time.monotonic() < deadline:
+            if select.select([controller], [], [], 0.5)[0]:
+                try:
+                    chunk = os.read(controller, 65536)
+                except OSError:
+                    chunk = b""
+                if chunk:
+                    transcript += chunk.decode("utf-8", "replace")
+            if pending and pending[0][0] in transcript:
+                os.write(controller, pending.pop(0)[1].encode())
+            done, status = os.waitpid(pid, os.WNOHANG)
+            if done:
+                reaped = True
+                break
+    finally:
+        os.close(controller)
+        if not reaped:
+            os.kill(pid, signal.SIGKILL)
+            _, status = os.waitpid(pid, 0)
+    return transcript, os.waitstatus_to_exitcode(status)
 
 
 def detached(command, root, env=None):
@@ -164,6 +198,19 @@ class BootstrapTests(unittest.TestCase):
             except (ProcessLookupError, PermissionError):
                 pass
             child.wait(timeout=10)
+
+    def test_a_piped_run_talks_to_a_real_terminal(self):
+        """The branch a naive `exec 0</dev/tty` breaks: bash must keep reading fd 0."""
+        command = (f"cd {self.work} && AGENT_BRIDGE_RAW=file://{ROOT} "
+                   f"cat {ROOT / 'chat.sh'} | AGENT_BRIDGE_RAW=file://{ROOT} bash")
+        transcript, status = run_on_a_terminal(command, answers=[
+            ("Exact group title: ", "\n"),
+        ])
+        self.assertNotIn("command not found", transcript)
+        self.assertIn("Exact group title:", transcript)
+        # An empty title stops the wizard before the token prompt, so this stays offline.
+        self.assertIn("Group title required.", transcript)
+        self.assertEqual(status, 1, transcript)
 
     def test_bash_keeps_reading_its_own_script_from_stdin(self):
         # Reattaching fd 0 in the shell would make bash read the terminal as script.

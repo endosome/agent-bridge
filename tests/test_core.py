@@ -105,9 +105,10 @@ class IncomingTests(unittest.TestCase):
         self.assertEqual(list(incoming(FakeChannel([]))), [])
 
     def test_sender_is_also_escaped(self):
-        channel = FakeChannel([Message("room", "trusted", "hi")])
-        channel.binding = Binding("room", "trusted")
-        self.assertEqual(list(incoming(channel)), ["[trusted] hi"])
+        hostile = "peer\x1b[2J\n"
+        channel = FakeChannel([Message("room", hostile, "hi")])
+        channel.binding = Binding("room", hostile)
+        self.assertEqual(list(incoming(channel)), [r"[peer\x1b[2J\n] hi"])
 
     def test_every_accepted_message_is_yielded_in_order(self):
         channel = FakeChannel([
