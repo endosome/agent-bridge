@@ -6,13 +6,27 @@ shell execution, Claude session integration, or Master/Worker command protocol.
 
 ## Quick start
 
-Extract the entire ZIP. On Linux or macOS with Bash and Python 3.10+ run
-from the extracted channel-chat directory:
+On Linux or macOS with Bash, curl and Python 3.10+, either clone the repository
+and run it from the checkout:
 
     bash chat.sh
 
+or run the launcher straight from the published copy, which downloads the chat
+package into a temporary directory and removes it again on exit:
+
+    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/chat.sh | bash
+
+Pin both halves to one commit by passing the same revision twice, because the
+URL pins only the launcher:
+
+    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/<sha>/chat.sh |
+        AGENT_BRIDGE_REF=<sha> bash
+
+Either way the wizard is interactive and needs a terminal: a run whose stdin is
+a pipe with no terminal behind it stops with "Use an interactive terminal."
+
 No package installation or server is required. Keep the chat directory beside
-the scripts. The old invocation also works inside this distribution:
+the scripts. The old invocation also works:
 
     bash telegram-chat.sh "Infrastructure Agents" RemoteBot
 
@@ -47,7 +61,7 @@ the scripts. The old invocation also works inside this distribution:
 
 ## Development
 
-Run the offline suite from the project root:
+Run the offline suite (it cds to its own directory first):
 
     bash check.sh
 

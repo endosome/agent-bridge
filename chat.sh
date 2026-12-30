@@ -2,7 +2,11 @@
 # Works both from a checkout and as `curl -fsSL .../chat.sh | bash`.
 set -eu
 
-RAW=${AGENT_BRIDGE_RAW:-https://raw.githubusercontent.com/endosome/agent-bridge/main}
+# Pin the package to the same commit the launcher came from:
+#   curl -fsSL .../<sha>/chat.sh | AGENT_BRIDGE_REF=<sha> bash
+BASE=${AGENT_BRIDGE_BASE:-https://raw.githubusercontent.com/endosome/agent-bridge}
+REF=${AGENT_BRIDGE_REF:-main}
+RAW=${AGENT_BRIDGE_RAW:-$BASE/$REF}
 MODULES="__init__.py api.py cli.py core.py telegram.py"
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd) || here=
@@ -13,11 +17,13 @@ else
     # Piped from curl: only this file exists, so fetch the package next to it.
     command -v curl >/dev/null 2>&1 || { echo "curl is required to bootstrap." >&2; exit 1; }
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-bridge.XXXXXX")
+    # Clean up on Ctrl+C and on a dropped terminal too, not only on a clean exit.
+    trap 'rm -rf -- "'"$tmp"'"' EXIT HUP INT TERM
     root=$tmp
     mkdir -p -- "$root/chat"
     for module in $MODULES; do
         curl -fsSL -o "$root/chat/$module" "$RAW/chat/$module" ||
-            { echo "Download failed: chat/$module" >&2; rm -rf -- "$tmp"; exit 1; }
+            { echo "Download failed: chat/$module" >&2; exit 1; }
     done
 fi
 
@@ -32,5 +38,4 @@ fi
 
 status=0
 python3 -I -B -c 'import sys; sys.path.insert(0, "."); from chat.cli import main; sys.exit(main())' "$@" <&3 || status=$?
-[ -z "$tmp" ] || rm -rf -- "$tmp"
 exit "$status"
