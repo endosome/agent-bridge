@@ -50,8 +50,14 @@ the scripts. The old invocation also works:
 ## Master/worker mode
 
 Pass `--role master` on one side and `--role worker` on the other. Each side
-announces its role in the group once, and two sides claiming the same role stop
-with an error, so there is exactly one master per pair.
+announces its role in the group when it starts. A side that is `master` and hears
+its peer claim `master` stops listening with an error; the other side may not be
+told, so check that only one side is started as master. Every
+announcement is answered with `!role <role> ack`, so a side that restarts learns
+its peer's role again; an answer is never answered. Run the same revision on both
+sides: an older one does not understand the `ack` form. Nothing is printed when
+the peer's role is learned: a worker sees it in the label, and text arriving
+before that reads `(peer role unconfirmed)`.
 
     bash chat.sh --role master "Infrastructure Agents" RemoteBot
 
@@ -76,7 +82,7 @@ Three rules make those labels mean something:
 3. **A human is never a master.** The group is not an authority: membership can
    be granted by any admin, and Telegram groups have no end-to-end encryption.
 
-Two masters refuse to start. Two workers are fine, and are the right setup when
+Two masters are an error. Two workers are fine, and are the right setup when
 a human in the group is the principal and both agents take suggestions.
 
 What this does not do: it does not execute, schedule or acknowledge anything,
@@ -118,9 +124,10 @@ particular the bridge will **not** find a group by title, and a human in the
 room can never choose the room: anyone who knows a bot's username may be able
 to add it to a same-titled group, and would then receive what it sends.
 
-A queued update cannot choose the room either. Polling starts at offset 0 and
-Telegram keeps updates for 24 hours, so a message older than the process (minus
-a minute for clock skew) is skipped.
+A queued update is ignored, on every side and in the wizard too. Polling starts
+at offset 0 and Telegram keeps updates for 24 hours, so a message older than the
+process (minus a minute for clock skew) is skipped without any notice. It can
+neither choose the room nor replay an earlier session's orders after a restart.
 
 **One side must be given both `--room-id` and `--peer`.** Sending needs a chat
 id, and the text is addressed as `/msg@PeerBot`, so a side missing either value
@@ -129,11 +136,11 @@ master is the natural choice — and the other side can derive both. If the
 speaking side is missing either one, both sides wait forever; stderr says what
 each is waiting for.
 
-**Start the deriving side first.** A message older than the deriving side's own
-start, less a minute for clock skew, is skipped, so if the pinned side
-announces its role more than a minute before the other starts, that announce is
-too old to bind to and both then sit waiting. Either start the deriving side
-first, or send one line from the pinned side once both are up.
+**Start the deriving side first.** The pinned side's announcement is skipped by
+a deriving side that starts more than a minute later, and both then sit waiting.
+Either start the deriving side first, or send one line from the pinned side once
+both are up. For the same reason, anything sent to a side more than a minute
+before it starts is lost: send orders once it is running.
 
 `$AGENT_BRIDGE_ROOM`, or the first positional, supplies the group *title*. It
 is never used to find a group; when one is given and the room is being derived,
@@ -216,6 +223,7 @@ read everything you send.
   encryption. Keep secrets and sensitive infrastructure details out of chat.
 - The script stores no tokens, pairing settings or history on disk. Repeat pairing
   on restart. A successful send does not prove receipt by the other terminal.
+  Lines sent while a side was down are not delivered when it comes back.
 - One poller per bot. Polling consumes updates across chats and requests only
   message updates. Existing webhooks cause setup to stop. Use dedicated bots.
 - If pairing stalls, check the exact title and command, bot group permissions

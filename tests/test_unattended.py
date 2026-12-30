@@ -3,11 +3,13 @@ import contextlib
 import io
 import os
 import sys
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 from chat import cli, telegram
-from chat.core import ANNOUNCE, HUMAN, MASTER, PEER, WORKER, Binding, ChatError, Session
+from chat.core import (ACK, ANNOUNCE, HUMAN, MASTER, PEER, WORKER, Binding,
+                       ChatError, Session)
 
 TOKEN = "123456789" + ":" + "A" * 30
 FULL = {"AGENT_BRIDGE_TOKEN": TOKEN, "AGENT_BRIDGE_ROOM_ID": "-1001234567890",
@@ -208,8 +210,9 @@ class EndToEndTests(unittest.TestCase):
         return [{"update_id": index + 1, "message": msg}
                 for index, msg in enumerate(messages)]
 
-    def message(self, text, sender, username, is_bot):
-        return {"text": text, "chat": {"type": "group", "id": -1001234567890},
+    def message(self, text, sender, username, is_bot, date=None):
+        return {"text": text, "date": int(time.time()) if date is None else date,
+                "chat": {"type": "group", "id": -1001234567890},
                 "from": {"is_bot": is_bot, "id": sender, "username": username}}
 
     def fake_api(self, *batches):
@@ -260,10 +263,14 @@ class EndToEndTests(unittest.TestCase):
             "[777] (group member) i am watching",
             "[777] (group member) " + ANNOUNCE + "master",
         ])
-        # Two announcements: the opening one, and one answering the peer. The
-        # reply is how a side recovers when its opening announce was discarded
-        # while the peer was still pairing, so it fires even after the first.
-        self.assertEqual(sent, ["/msg@RemoteBot " + ANNOUNCE + "worker"] * 2)
+        # The opening announcement, then an answer to the peer's. Only the
+        # peer's counts: the human's forged one is never absorbed, so it is
+        # displayed rather than answered.
+        # Order is not fixed: the listener thread may answer before the main
+        # thread gets its opening announcement out.
+        self.assertEqual(sorted(sent),
+                         sorted(["/msg@RemoteBot " + ANNOUNCE + "worker",
+                                 "/msg@RemoteBot " + ANNOUNCE + "worker" + ACK]))
         self.assertIn("You are the worker.", err)
         self.assertNotIn("(DIRECTIVE)", err)
 

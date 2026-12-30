@@ -179,3 +179,52 @@ class ConnectDiscoveryTests(unittest.TestCase):
         with patch("chat.telegram.BotAPI", return_value=api):
             with self.assertRaisesRegex(ChatError, "different title"):
                 connect(None, None, "42", TOKEN, "Infra")
+
+
+class StaleStreamTests(unittest.TestCase):
+    """A pinned side calls no adopt(), so without a floor on the stream itself
+    a restart replays up to a day of queued traffic as if it were new."""
+
+    def stream(self, *messages):
+        """Everything the poller yields before the batches run out."""
+        batches = [list(messages)]
+
+        class Drained(Exception):
+            pass
+
+        class API:
+            def call(self, method, **kw):
+                if not batches:
+                    raise Drained
+                return [{"update_id": index + 1, "message": msg}
+                        for index, msg in enumerate(batches.pop(0))]
+
+        kept = []
+        try:
+            for msg in telegram.updates(API()):
+                kept.append(msg)
+        except Drained:
+            pass
+        return kept
+
+    def group(self, text, date):
+        return {"text": text, "date": date,
+                "chat": {"type": "group", "id": -10},
+                "from": {"is_bot": True, "id": 42, "username": "RemoteBot"}}
+
+    def test_yesterdays_orders_are_not_delivered_today(self):
+        day_old = int(time.time()) - 24 * 3600
+        kept = self.stream(self.group("/msg@LocalBot old order", day_old),
+                           self.group("/msg@LocalBot new order", int(time.time())))
+        self.assertEqual([msg["text"] for msg in kept],
+                         ["/msg@LocalBot new order"])
+
+    def test_a_message_within_the_skew_is_still_delivered(self):
+        recent = int(time.time()) - telegram.SKEW + 5
+        kept = self.stream(self.group("/msg@LocalBot just now", recent))
+        self.assertEqual(len(kept), 1)
+
+    def test_an_undated_message_cannot_be_aged_so_it_is_dropped(self):
+        undated = self.group("/msg@LocalBot whenever", 0)
+        undated.pop("date")
+        self.assertEqual(self.stream(undated), [])

@@ -12,7 +12,16 @@ from .api import BotAPI
 from .core import HUMAN, PEER, Binding, ChatError, Message, safe
 
 
-def updates(api: BotAPI) -> Iterator[dict]:
+def updates(api: BotAPI, started: Optional[int] = None) -> Iterator[dict]:
+    """Group text messages, newest first seen.
+
+    Polling starts at offset 0 and Telegram keeps updates for 24 hours, so a
+    restarted side would otherwise replay a day of queued traffic and print
+    yesterday's orders as if they had just arrived. Anything older than this
+    process, less a minute for clock skew, is dropped; an undated message is
+    too, since its age cannot be checked.
+    """
+    floor = (int(time.time()) if started is None else started) - SKEW
     offset = 0
     while True:
         batch = api.call("getUpdates", offset=offset, timeout=25,
@@ -21,6 +30,8 @@ def updates(api: BotAPI) -> Iterator[dict]:
             offset = update["update_id"] + 1
             msg = update.get("message", {})
             if msg.get("chat", {}).get("type") not in ("group", "supergroup"):
+                continue
+            if int(msg.get("date") or 0) < floor:
                 continue
             if "text" in msg and "sender_chat" not in msg and "from" in msg:
                 yield msg

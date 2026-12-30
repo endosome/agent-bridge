@@ -1,3 +1,4 @@
+import time
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -8,8 +9,9 @@ from chat.core import (ANNOUNCE, HUMAN, WORKER, Binding, ChatError, Message,
 from chat.telegram import Telegram, pair, setup, updates
 
 
-def message(text="/msg@LocalBot hello", room=-10, sender=42, bot=True):
-    return {"text": text, "chat": {"type": "group", "title": "Infra", "id": room},
+def message(text="/msg@LocalBot hello", room=-10, sender=42, bot=True, date=None):
+    return {"text": text, "date": int(time.time()) if date is None else date,
+            "chat": {"type": "group", "title": "Infra", "id": room},
             "from": {"is_bot": bot, "id": sender, "username": "RemoteBot"}}
 
 

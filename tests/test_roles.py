@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from chat import cli
-from chat.core import (ANNOUNCE, MASTER, ROLES, WORKER, Binding, ChatError,
+from chat.core import (ACK, ANNOUNCE, MASTER, ROLES, WORKER, Binding, ChatError,
                        Message, Session, incoming)
 
 
@@ -133,11 +133,37 @@ class IncomingTests(unittest.TestCase):
         self.assertEqual(list(incoming(channel, session)),
                          ["[peer] (DIRECTIVE) do the thing"])
 
-    def test_an_announcement_is_answered_exactly_once(self):
+    def test_every_fresh_announcement_is_answered(self):
+        """A peer that restarts announces again, and must be answered again or
+        it never learns this side's role. The answer is what stops the loop."""
         channel = Recorder([peer(ANNOUNCE + "master"), peer(ANNOUNCE + "master"),
                             peer("x"), peer(ANNOUNCE + "master")])
         list(incoming(channel, Session(WORKER)))
-        self.assertEqual(channel.sent, [ANNOUNCE + "worker"])
+        self.assertEqual(channel.sent, [ANNOUNCE + "worker" + ACK] * 3)
+
+    def test_an_answer_is_never_answered(self):
+        channel = Recorder([peer(ANNOUNCE + "master" + ACK),
+                            peer(ANNOUNCE + "master" + ACK)])
+        session = Session(WORKER)
+        list(incoming(channel, session))
+        self.assertEqual(channel.sent, [])
+        self.assertEqual(session.peer, MASTER)
+
+    def test_an_answer_still_confirms_the_peer(self):
+        channel = Recorder([peer(ANNOUNCE + "master" + ACK), peer("do it")])
+        self.assertEqual(list(incoming(channel, Session(WORKER))),
+                         ["[peer] (DIRECTIVE) do it"])
+
+    def test_a_malformed_answer_confirms_nothing(self):
+        for text in (ANNOUNCE + "workerack", ANNOUNCE + "master ack extra",
+                     ANNOUNCE + "master ack ack"):
+            with self.subTest(text=text):
+                channel = Recorder([peer(text), peer("do it")])
+                session = Session(WORKER)
+                self.assertEqual(list(incoming(channel, session)),
+                                 ["[peer] (peer role unconfirmed) do it"])
+                self.assertIsNone(session.peer)
+                self.assertEqual(channel.sent, [])
 
     def test_a_roleless_side_answers_nothing(self):
         channel = Recorder([peer(ANNOUNCE + "master"), peer("x")])

@@ -6,6 +6,10 @@ MASTER = "master"
 WORKER = "worker"
 ROLES = (MASTER, WORKER)
 ANNOUNCE = "!role "
+# A reply carries this suffix, so a reply is never itself replied to and the
+# exchange cannot loop. Only replies are suppressed: a fresh announcement is
+# always answered, or a side that restarts would never learn the peer's role.
+ACK = " ack"
 
 # Who sent a message, decided by the adapter from provider-verified identity.
 PEER = "peer"      # the one bot this side is bound to
@@ -67,16 +71,21 @@ class Session:
         self.role = role
         self.peer: Optional[str] = None
         self.reply_due = False
-        self._replied = False
 
-    def announcement(self) -> Optional[str]:
-        return None if self.role is None else ANNOUNCE + self.role
+    def announcement(self, ack: bool = False) -> Optional[str]:
+        if self.role is None:
+            return None
+        return ANNOUNCE + self.role + (ACK if ack else "")
 
     def absorb(self, message: "Message") -> bool:
         """Consume a peer role announcement. True means: do not display it."""
         if not message.text.startswith(ANNOUNCE):
             return False
-        claimed = message.text[len(ANNOUNCE):].strip().lower()
+        words = message.text[len(ANNOUNCE):].lower().split()
+        answered = len(words) == 2 and words[1] == ACK.strip()
+        if not words or (len(words) > 1 and not answered):
+            return True
+        claimed = words[0]
         if claimed not in ROLES:
             return True
         if claimed == MASTER and self.role == MASTER:
@@ -84,8 +93,9 @@ class Session:
                 "Both sides declared master. Exactly one master is allowed: "
                 "restart one side as worker.")
         self.peer = claimed
-        if self.role is not None and not self._replied:
-            self._replied = True
+        # Answer a fresh announcement every time, so a peer that restarts
+        # relearns this side's role; never answer an answer.
+        if self.role is not None and not answered:
             self.reply_due = True
         return True
 
@@ -133,7 +143,7 @@ def incoming(channel: Channel, session: Optional[Session] = None) -> Iterator[st
                 and session.absorb(message)):
             if session.reply_due:
                 session.reply_due = False
-                channel.send(session.announcement())
+                channel.send(session.announcement(ack=True))
             continue
         text = (session.label(message.text, message.kind)
                 if session is not None else message.text)
