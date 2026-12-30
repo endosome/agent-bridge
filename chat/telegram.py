@@ -74,7 +74,7 @@ class Telegram:
 
 def setup(title: Optional[str], peer: Optional[str]) -> Telegram:
     print("1. Each person opens https://t.me/BotFather and creates a dedicated bot (/newbot).")
-    print("2. Enable Bot-to-Bot Communication Mode in /mybots for both bots.")
+    print("2. Enable Bot-to-Bot Communication Mode for both bots in @BotFather.")
     print("3. Create one private group with both people. Each person adds their own bot.")
     print("Keep tokens private. Group members can read all messages. Never send secrets.")
     title = title or input("Exact group title: ").strip()

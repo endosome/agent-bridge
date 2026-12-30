@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 import threading
 import unittest
 import warnings
@@ -161,6 +162,51 @@ class MainTests(unittest.TestCase):
                         stack.enter_context(patch(target, **kwargs))
                     code = cli.main()
         return code, out.getvalue(), err.getvalue()
+
+    def usage(self, environment=None):
+        with patch.dict(os.environ, environment or {}, clear=False):
+            if environment is None:
+                os.environ.pop("AGENT_BRIDGE_PROG", None)
+            with patch("sys.argv", ["chat.sh", "--help"]), captured() as (out, _err):
+                with patch("sys.stdin") as stdin:
+                    stdin.isatty.return_value = True
+                    with self.assertRaises(SystemExit):
+                        cli.main()
+        return out.getvalue()
+
+    def test_usage_names_the_launcher_not_the_python_c_flag(self):
+        # python3 -c leaves argv[0] as "-c"; argparse must not print that.
+        usage = self.usage()
+        self.assertTrue(usage.startswith("usage: chat.sh "), usage)
+        self.assertNotIn("usage: -c", usage)
+
+    def test_a_wrapper_can_name_itself(self):
+        usage = self.usage({"AGENT_BRIDGE_PROG": "telegram-chat.sh"})
+        self.assertTrue(usage.startswith("usage: telegram-chat.sh "), usage)
+
+    def test_errors_are_prefixed_with_the_launcher_name(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENT_BRIDGE_PROG", None)
+            with patch("sys.argv", ["chat.sh", "--nope"]), captured() as (_o, err):
+                with patch("sys.stdin") as stdin:
+                    stdin.isatty.return_value = True
+                    with self.assertRaises(SystemExit):
+                        cli.main()
+        lines = err.getvalue().strip().splitlines()
+        self.assertTrue(lines[0].startswith("usage: chat.sh "), lines)
+        self.assertTrue(lines[-1].startswith("chat.sh: error:"), lines)
+
+    def test_a_hostile_program_name_cannot_inject_terminal_controls(self):
+        usage = self.usage({"AGENT_BRIDGE_PROG": "evil\x1b[2Jname"})
+        self.assertNotIn("\x1b", usage)
+        self.assertIn("evil", usage)
+
+    def test_an_empty_program_name_falls_back(self):
+        self.assertTrue(self.usage({"AGENT_BRIDGE_PROG": ""}).startswith("usage: chat.sh "))
+
+    def test_an_absurdly_long_program_name_is_truncated(self):
+        usage = self.usage({"AGENT_BRIDGE_PROG": "n" * 500})
+        self.assertLess(len(usage.splitlines()[0]), 120)
 
     def test_telegram_is_the_only_registered_channel(self):
         self.assertEqual(sorted(cli.CHANNELS), ["telegram"])

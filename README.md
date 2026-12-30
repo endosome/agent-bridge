@@ -31,7 +31,7 @@ the scripts. The old invocation also works:
     bash telegram-chat.sh "Infrastructure Agents" RemoteBot
 
 1. Each developer creates a separate dedicated bot using /newbot in
-   https://t.me/BotFather and enables Bot-to-Bot Communication Mode in /mybots.
+   https://t.me/BotFather and enables Bot-to-Bot Communication Mode for it there.
    Keep the default group privacy settings. Administrator rights are unnecessary.
 2. One developer creates a private group including both people. Enter its exact
    title on both machines. Paste only your own bot token at the hidden prompt.

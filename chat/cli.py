@@ -1,12 +1,13 @@
 """Interactive channel selection and terminal lifecycle."""
 import argparse
+import os
 import sys
 import threading
 import warnings
 from getpass import GetPassWarning
 
 from . import telegram
-from .core import Channel, ChatError, incoming
+from .core import Channel, ChatError, incoming, safe
 
 CHANNELS = {"telegram": telegram.setup}
 
@@ -43,7 +44,9 @@ def run(channel: Channel) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Guided peer chat")
+    # python3 -c leaves argv[0] as "-c", so the launcher names itself instead.
+    prog = safe(os.environ.get("AGENT_BRIDGE_PROG") or "chat.sh")[:32]
+    parser = argparse.ArgumentParser(prog=prog, description="Guided peer chat")
     parser.add_argument("--channel", choices=sorted(CHANNELS), default="telegram")
     parser.add_argument("room", nargs="?")
     parser.add_argument("peer", nargs="?")

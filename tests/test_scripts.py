@@ -81,6 +81,16 @@ class ScriptTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--channel", result.stdout)
+        self.assertTrue(result.stdout.startswith("usage: chat.sh "), result.stdout)
+
+    def test_each_launcher_names_itself_in_its_usage(self):
+        for script, expected in (("chat.sh", "usage: chat.sh "),
+                                 ("telegram-chat.sh", "usage: telegram-chat.sh ")):
+            with self.subTest(script=script):
+                result = subprocess.run(["bash", str(ROOT / script), "--help"],
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(result.stdout.startswith(expected), result.stdout)
 
     def test_the_telegram_wrapper_selects_the_telegram_channel(self):
         self.assertIn("--channel telegram", (ROOT / "telegram-chat.sh").read_text())

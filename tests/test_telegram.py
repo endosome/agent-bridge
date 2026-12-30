@@ -320,6 +320,16 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(answers.call_count, 2)
 
     @patch("builtins.input", return_value="   ")
+    def test_the_instructions_point_at_botfather_not_a_guessed_menu(self, _input):
+        with patch("builtins.print") as shown:
+            with self.assertRaises(ChatError):
+                setup(None, None)
+        printed = " ".join(str(call.args[0]) for call in shown.call_args_list)
+        self.assertIn("Bot-to-Bot Communication Mode", printed)
+        self.assertIn("@BotFather", printed)
+        self.assertNotIn("/mybots", printed)
+
+    @patch("builtins.input", return_value="   ")
     def test_an_empty_title_stops_before_the_token_is_requested(self, _input):
         with patch("chat.telegram.getpass") as secret:
             with self.assertRaisesRegex(ChatError, "Group title required."):
