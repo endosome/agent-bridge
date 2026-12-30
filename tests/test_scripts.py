@@ -117,7 +117,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("No module named", result.stderr)
         self.assertNotIn("Download failed", result.stderr)
         # Without a terminal the CLI must refuse rather than read the pipe.
-        self.assertIn("Use an interactive terminal.", result.stderr)
+        self.assertIn("Use an interactive terminal", result.stderr)
         self.assertEqual(result.returncode, 2)
 
     def test_a_piped_run_leaves_nothing_behind_in_the_working_directory(self):

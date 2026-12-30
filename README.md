@@ -23,8 +23,8 @@ URL pins only the launcher:
     curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/<sha>/chat.sh |
         AGENT_BRIDGE_REF=<sha> bash
 
-Either way the wizard is interactive and needs a terminal: a run whose stdin is
-a pipe with no terminal behind it stops with "Use an interactive terminal."
+The wizard is interactive and needs a terminal. To run with stdin piped and no
+terminal at all, supply every value up front: see "Running without a terminal".
 
 No package installation or server is required. Keep the chat directory beside
 the scripts. The old invocation also works:
@@ -84,6 +84,46 @@ and it cannot stop a master from choosing to act on a suggestion. The bridge
 states who said what, in which direction, and with what authority. Any power to
 act belongs to whatever consumes the terminal output and must be enforced
 there. Without `--role`, nothing is labelled except group members.
+
+## Running without a terminal
+
+The guided wizard needs a terminal and a human to send the pairing message.
+Supply all four values instead and the session prompts for nothing, reads lines
+from stdin and runs with stdin piped:
+
+    export AGENT_BRIDGE_TOKEN=...          # from BotFather; never a flag
+    bash chat.sh --role worker \
+        --room-id -1001234567890 \
+        --peer-id 42 \
+        RemoteBot
+
+| Value | Supplied by | Why it cannot be discovered |
+| --- | --- | --- |
+| bot token | `$AGENT_BRIDGE_TOKEN` only | only BotFather issues one, and a flag would expose it in `ps` |
+| numeric group id | `--room-id` / `$AGENT_BRIDGE_ROOM_ID` | a bot learns a chat id only from an update, and there is no lookup by title; two silent bots would wait forever, and a same-title group could capture the bot |
+| peer bot username | first positional / `$AGENT_BRIDGE_PEER` | identity must be agreed out of band, not asserted in the room |
+| peer bot numeric id | `--peer-id` / `$AGENT_BRIDGE_PEER_ID` | as above; usernames can be re-registered |
+| role | `--role` / `$AGENT_BRIDGE_ROLE` | two agents given the same prompt cannot break symmetry; name the role in each one |
+
+`$AGENT_BRIDGE_ROOM` supplies the group *title* for the wizard. It is not a
+substitute for `--room-id`: a title is not unique and cannot be verified.
+`$AGENT_BRIDGE_PROG` sets the name a launcher reports in its own usage and
+errors; `telegram-chat.sh` uses it so both scripts name themselves.
+
+Setting only `$AGENT_BRIDGE_TOKEN` keeps the wizard but skips the hidden
+prompt, which is also the way to drive it from a script.
+
+The token is still checked with `getMe`, and a bot with a webhook is still
+refused. Nothing about running unattended skips those.
+
+### Output contract
+
+- **stdout** carries received lines only, one per line:
+  `[<numeric sender id>] (<label>) <text>`. Control characters are escaped, so
+  a line never moves the cursor or spans more than one line.
+- **stderr** carries the role summary, the banner and every error.
+- **stdin** is one message per line. `/quit` exits; blank lines are not sent.
+- Exit status is 0 for `/quit` or end of input, 1 if the listener stopped first.
 
 ## Reading other people in the group
 

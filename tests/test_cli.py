@@ -218,7 +218,7 @@ class MainTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as caught:
                     cli.main()
         self.assertEqual(caught.exception.code, 2)
-        self.assertIn("Use an interactive terminal.", err.getvalue())
+        self.assertIn("Use an interactive terminal", err.getvalue())
 
     def test_unknown_channel_is_refused_by_the_parser(self):
         with patch("sys.argv", ["chat.sh", "--channel", "carrier-pigeon"]), captured():
@@ -232,18 +232,18 @@ class MainTests(unittest.TestCase):
             code, _out, _err = self.run_main(
                 ["Infra", "RemoteBot"], **{"chat.cli.run": {"return_value": 0}})
         self.assertEqual(code, 0)
-        setup.assert_called_once_with("Infra", "RemoteBot")
+        setup.assert_called_once_with("Infra", "RemoteBot", None)
 
     def test_positional_arguments_default_to_none(self):
         setup = Mock(return_value=StubChannel())
         with patch.dict(cli.CHANNELS, {"telegram": setup}):
             self.run_main([], **{"chat.cli.run": {"return_value": 0}})
-        setup.assert_called_once_with(None, None)
+        setup.assert_called_once_with(None, None, None)
 
     def test_getpass_warnings_become_errors_before_setup_runs(self):
         seen = {}
 
-        def setup(_room, _peer):
+        def setup(_room, _peer, _token=None):
             with self.assertRaises(GetPassWarning):
                 warnings.warn("echo is on", GetPassWarning)
             seen["checked"] = True

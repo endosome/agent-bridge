@@ -99,3 +99,29 @@ class ReadmeContractTests(unittest.TestCase):
 
     def test_the_readme_no_longer_claims_the_protocol_is_absent(self):
         self.assertNotIn("no Master/Worker command protocol", self.readme)
+
+
+class UnattendedContractTests(unittest.TestCase):
+    """The README is what an agent is pointed at, so the names it gives for the
+    four supplied values must be the names the code actually reads."""
+
+    def setUp(self):
+        self.readme = (ROOT / "README.md").read_text()
+        self.cli = (ROOT / "chat" / "cli.py").read_text()
+
+    def test_every_environment_variable_the_cli_reads_is_documented(self):
+        names = set(re.findall(r"AGENT_BRIDGE_[A-Z_]+", self.cli))
+        self.assertIn("AGENT_BRIDGE_TOKEN", names)
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, self.readme)
+
+    def test_the_readme_documents_the_output_contract(self):
+        for promise in ("stdout", "stderr", "--room-id", "--peer-id",
+                        "numeric sender id", "webhook"):
+            with self.subTest(promise=promise):
+                self.assertIn(promise, self.readme)
+
+    def test_the_token_is_documented_as_environment_only(self):
+        self.assertIn("never a flag", self.readme)
+        self.assertNotIn("--token", self.cli)
