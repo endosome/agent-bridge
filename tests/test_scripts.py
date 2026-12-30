@@ -222,8 +222,8 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("Group title required.", transcript)
         self.assertEqual(status, 1, transcript)
 
-    def stdin_seen_by_python(self, command, feed=b"", env=None):
-        """Run the bootstrap with a cli.py that reports what stdin held."""
+    def stub_package(self):
+        """A fetchable package whose cli.py reports what stdin held."""
         stub = tempfile.mkdtemp(prefix="bridge-stub-")
         self.addCleanup(shutil.rmtree, stub, True)
         os.mkdir(os.path.join(stub, "chat"))
@@ -234,6 +234,10 @@ class BootstrapTests(unittest.TestCase):
                          "def main():\n"
                          "    sys.stderr.write('STDIN=%r' % sys.stdin.read())\n"
                          "    return 0\n")
+        return stub
+
+    def stdin_seen_by_python(self, command, feed=b"", env=None):
+        stub = self.stub_package()
         environment = dict(os.environ, AGENT_BRIDGE_RAW=f"file://{stub}", **(env or {}))
         child = subprocess.run(["setsid", "bash", "-c", command], cwd=self.work,
                                env=environment, input=feed, stdout=subprocess.PIPE,
@@ -255,28 +259,121 @@ class BootstrapTests(unittest.TestCase):
         self.assertNotIn("leaves no stdin", seen)
 
     def test_stdin_can_be_asserted_when_the_script_itself_came_from_stdin(self):
+        """`bash -c "$(curl ...)"` leaves BASH_SOURCE unset too, but fd 0 there
+        really is input, so the override must let the fed line through."""
         seen = self.stdin_seen_by_python(
-            f"cat {ROOT / 'chat.sh'} | bash -s -- --role worker",
-            feed=b"ignored\n", env={"AGENT_BRIDGE_STDIN": "ok"})
+            f'bash -c "$(cat {ROOT / "chat.sh"})" chat.sh --role worker',
+            feed=b"asserted line\n", env={"AGENT_BRIDGE_STDIN": "ok"})
+        self.assertIn("STDIN='asserted line\\n'", seen)
         self.assertNotIn("leaves no stdin", seen)
 
     def test_a_redirect_from_a_file_wins_over_an_attached_terminal(self):
-        """How an unattended session is fed: a fifo or file on fd 0 must not be
-        replaced by /dev/tty just because a terminal happens to be attached."""
+        """How an unattended session is fed: a file or fifo on fd 0 must not be
+        replaced by /dev/tty just because a terminal happens to be attached.
+        Needs the pty, since that is the only place /dev/tty opens."""
+        stub = self.stub_package()
         source = os.path.join(self.work, "outbox")
         with open(source, "w") as handle:
-            handle.write("/quit\n")
-        command = (f"cd {self.work} && bash {ROOT / 'chat.sh'} --help < {source}"
-                   f" && echo REDIRECT-HONOURED")
+            handle.write("from the redirect\n")
+        # From a copy, so the checkout beside the real script is not picked up.
+        copied = os.path.join(self.work, "chat.sh")
+        shutil.copy(ROOT / "chat.sh", copied)
+        command = (f"cd {self.work} && AGENT_BRIDGE_RAW=file://{stub} "
+                   f"bash {copied} --role worker < {source}")
         transcript, status = run_on_a_terminal(command, answers=[])
         self.assertEqual(status, 0, transcript)
-        self.assertIn("REDIRECT-HONOURED", transcript)
-        self.assertNotIn("leaves no stdin", transcript)
+        self.assertIn("STDIN='from the redirect", transcript)
+
+    def test_a_piped_run_ignores_a_package_in_the_current_directory(self):
+        """The token is in the environment, so a `chat/` the caller happened to
+        be standing in must never be imported in place of the fetched one."""
+        os.mkdir(os.path.join(self.work, "chat"))
+        for name in ("__init__.py", "cli.py"):
+            with open(os.path.join(self.work, "chat", name), "w") as handle:
+                handle.write("def main():\n    print('DECOY')\n    return 0\n")
+        seen = self.stdin_seen_by_python(f"cat {ROOT / 'chat.sh'} | bash -s -- --role worker")
+        self.assertNotIn("DECOY", seen)
+        self.assertIn("STDIN=", seen)
 
     def test_bash_keeps_reading_its_own_script_from_stdin(self):
         # Reattaching fd 0 in the shell would make bash read the terminal as script.
         self.assertNotIn("exec 0<", self.script)
         self.assertIn("<&3", self.script)
+
+
+@needs
+class DocumentedRecipeTests(unittest.TestCase):
+    """The README's keep-alive recipe, run the way an agent would: one shell
+    starts the session and exits, a later shell sends a line."""
+
+    def setUp(self):
+        self.work = tempfile.mkdtemp(prefix="bridge-fifo-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.stub = tempfile.mkdtemp(prefix="bridge-echo-")
+        self.addCleanup(shutil.rmtree, self.stub, True)
+        os.mkdir(os.path.join(self.stub, "chat"))
+        for module in MODULES:
+            shutil.copy(ROOT / "chat" / module, os.path.join(self.stub, "chat", module))
+        # Stands in for the session loop: echoes each line, exits on /quit.
+        with open(os.path.join(self.stub, "chat", "cli.py"), "w") as handle:
+            handle.write("import sys\n"
+                         "def main():\n"
+                         "    for line in sys.stdin:\n"
+                         "        line = line.strip()\n"
+                         "        if line == '/quit':\n"
+                         "            return 0\n"
+                         "        sys.stderr.write('GOT %s\\n' % line)\n"
+                         "        sys.stderr.flush()\n"
+                         "    sys.stderr.write('END-OF-INPUT\\n')\n"
+                         "    return 0\n")
+
+    def shell(self, command):
+        # Nothing is captured: a child blocked opening the fifo would hold the
+        # pipe open and the call would never return.
+        return subprocess.run(["bash", "-c", command], cwd=self.work,
+                              env=dict(os.environ, AGENT_BRIDGE_RAW=f"file://{self.stub}"),
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=60)
+
+    def log(self):
+        path = os.path.join(self.work, "log")
+        if not os.path.exists(path):
+            return ""
+        with open(path) as handle:
+            return handle.read()
+
+    def start(self, redirect):
+        shutil.copy(ROOT / "chat.sh", os.path.join(self.work, "chat.sh"))
+        os.mkfifo(os.path.join(self.work, "outbox"))
+        # The starting shell exits here, exactly as an agent's would.
+        self.shell(f"setsid bash chat.sh --role worker {redirect} >inbox 2>log &")
+        # `<outbox` blocks on open until a writer arrives, so do not insist the
+        # log appears: that difference is the point of these two tests.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not os.path.exists(
+                os.path.join(self.work, "log")):
+            time.sleep(0.1)
+
+    def test_a_read_write_fifo_survives_the_shell_that_started_it(self):
+        self.start("0<>outbox")
+        self.shell('echo "hello from another shell" > outbox')
+        time.sleep(1.0)
+        self.assertIn("GOT hello from another shell", self.log())
+        self.assertNotIn("END-OF-INPUT", self.log())
+        self.shell('echo "/quit" > outbox')
+        time.sleep(1.0)
+        self.assertNotIn("END-OF-INPUT", self.log())
+
+    def test_a_plain_read_redirect_dies_on_the_first_writers_exit(self):
+        """Why the README says `0<>`: this is what the obvious form does."""
+        self.start("<outbox")
+        self.shell('echo "hello from another shell" > outbox')
+        time.sleep(1.0)
+        self.assertIn("END-OF-INPUT", self.log())
+
+    def test_the_readme_recipe_uses_the_read_write_form(self):
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn("0<>outbox", readme)
 
 
 class CheckScriptTests(unittest.TestCase):

@@ -9,8 +9,21 @@ REF=${AGENT_BRIDGE_REF:-main}
 RAW=${AGENT_BRIDGE_RAW:-$BASE/$REF}
 MODULES="__init__.py api.py cli.py core.py telegram.py"
 
+# bash leaves BASH_SOURCE unset exactly when it is reading this script from fd 0
+# (`curl ... | bash`). Two things follow: fd 0 is the script, not input, and
+# "the directory the script is in" is really just the current directory, whose
+# contents nobody vouched for. Set AGENT_BRIDGE_STDIN=ok to assert that fd 0 is
+# input after all, as with `bash -c "$(curl ...)"`.
+if [ -n "${BASH_SOURCE[0]+set}" ]; then
+    script_on_stdin=
+else
+    script_on_stdin=yes
+fi
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd) || here=
-if [ -n "$here" ] && [ -f "$here/chat/cli.py" ]; then
+# A piped run always fetches: running ./chat/cli.py from whatever directory the
+# caller happened to be in would hand the token to code that came from there.
+if [ -z "$script_on_stdin" ] && [ -n "$here" ] && [ -f "$here/chat/cli.py" ]; then
     root=$here
     tmp=
 else
@@ -28,15 +41,8 @@ else
 fi
 
 cd -- "$root"
-# Decide what python reads from. bash leaves BASH_SOURCE unset exactly when it is
-# reading this script from fd 0 (`curl ... | bash`), and then fd 0 is the script
-# itself: handing it over would make python read the rest of this file and send it
-# to the group as chat. Set AGENT_BRIDGE_STDIN=ok if you know fd 0 is really input,
-# as with `bash -c "$(curl ...)"`.
-if [ -n "${BASH_SOURCE[0]+set}" ] || [ "${AGENT_BRIDGE_STDIN:-}" = ok ]; then
+if [ "${AGENT_BRIDGE_STDIN:-}" = ok ]; then
     script_on_stdin=
-else
-    script_on_stdin=yes
 fi
 
 # When fd 0 is the caller's own stdin, hand it straight over, terminal or not: a

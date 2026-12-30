@@ -129,6 +129,12 @@ master is the natural choice — and the other side can derive both. If the
 speaking side is missing either one, both sides wait forever; stderr says what
 each is waiting for.
 
+**Start the deriving side first.** A message older than the deriving side's own
+start, less a minute for clock skew, is skipped, so if the pinned side
+announces its role more than a minute before the other starts, that announce is
+too old to bind to and both then sit waiting. Either start the deriving side
+first, or send one line from the pinned side once both are up.
+
 `$AGENT_BRIDGE_ROOM`, or the first positional, supplies the group *title*. It
 is never used to find a group; when one is given and the room is being derived,
 a peer message from a differently titled group is refused rather than adopted.
@@ -151,25 +157,32 @@ from stdin, so there is no input stream left. The script detects this, says so
 on stderr and runs with no input, which means it connects and exits at once.
 Use a form that leaves stdin free:
 
-    bash <(curl -fsSL URL/chat.sh) --role worker --peer-id 42 < input
-    curl -fsSL URL/chat.sh -o chat.sh && bash chat.sh --role worker --peer-id 42
+    bash <(curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/chat.sh) --role worker --peer-id 42 < input
+    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/chat.sh -o chat.sh && bash chat.sh --role worker --peer-id 42
 
-Set `AGENT_BRIDGE_STDIN=ok` to assert that fd 0 really is input when the script
-was read from stdin anyway, as with `bash -c "$(curl -fsSL URL/chat.sh)"`.
+For the same reason a piped run always fetches the package rather than
+importing a `chat/` directory from the current directory: the token is in its
+environment, and nobody vouched for whatever is sitting in that directory. Run
+it from a checkout if you mean to use a checkout. Set `AGENT_BRIDGE_STDIN=ok`
+to assert that fd 0 really is input when the script was read from stdin anyway,
+as with `bash -c "$(curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/chat.sh)"`; it does not re-enable that import.
 
 End of input exits, so `echo hi | bash chat.sh ...` sends one line and quits
-before any reply can arrive. For a session that lasts, hold the input open with
-a fifo:
+before any reply can arrive. For a session that outlives the shell that started
+it, give it a fifo opened read-write, which never reports end of input:
 
     mkfifo outbox
-    bash chat.sh --role worker --peer-id 42 <outbox >inbox 2>log &
-    exec 3>outbox                 # holds it open; each close would be an EOF
-    echo "hello" >&3              # send, now or an hour from now
-    echo "/quit" >&3              # ends the session; so does closing fd 3
+    setsid bash chat.sh --role worker --peer-id 42 \
+        0<>outbox >inbox 2>log &
 
-Received lines appear in `inbox` as they arrive; read it with `tail -f`, or
-poll it. A redirect is honoured even when a terminal is attached, so the same
-recipe works from an interactive shell.
+    echo "hello" > outbox         # from any shell, now or an hour from now
+    echo "/quit" > outbox         # the only way it ends
+
+`0<>outbox` matters: with a plain `<outbox` every writer's exit is an end of
+input, so the session dies after the first message. Received lines appear in
+`inbox` as they arrive; read it with `tail -f`, or poll it. A redirect is
+honoured even when a terminal is attached, so the same recipe works from an
+interactive shell.
 
 ### Output contract
 

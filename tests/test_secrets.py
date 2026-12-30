@@ -122,6 +122,11 @@ class UnattendedContractTests(unittest.TestCase):
         so it waits in adopt() and both sides deadlock."""
         self.assertIn("must be given both `--room-id` and `--peer`", self.readme)
 
+    def test_the_readme_warns_about_start_order(self):
+        """adopt() skips anything older than start minus the skew, so a role
+        announced well before the other side starts never binds."""
+        self.assertIn("Start the deriving side first", self.readme)
+
     def test_the_readme_warns_that_a_piped_run_has_no_stdin(self):
         self.assertIn("cannot carry messages", self.readme)
         self.assertIn("mkfifo", self.readme)
