@@ -1,0 +1,178 @@
+"""Offline checks for the shell entry points, including the curl-pipe bootstrap."""
+import os
+import pathlib
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SCRIPTS = sorted(ROOT.glob("*.sh"))
+MODULES = ["__init__.py", "api.py", "cli.py", "core.py", "telegram.py"]
+
+needs = unittest.skipUnless(
+    shutil.which("bash") and shutil.which("curl") and shutil.which("setsid"),
+    "bash, curl and setsid are required")
+
+
+def detached(command, root, env=None):
+    """Run without a controlling terminal, so /dev/tty is genuinely unavailable."""
+    environment = dict(os.environ, **(env or {}))
+    return subprocess.run(["setsid", "bash", "-c", command], cwd=root, env=environment,
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          timeout=120)
+
+
+class ScriptTests(unittest.TestCase):
+    def test_the_expected_scripts_exist(self):
+        self.assertEqual([path.name for path in SCRIPTS],
+                         ["chat.sh", "check.sh", "telegram-chat.sh"])
+
+    def test_every_script_parses(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script.name):
+                result = subprocess.run(["bash", "-n", str(script)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_every_script_is_strict(self):
+        for script in SCRIPTS:
+            with self.subTest(script=script.name):
+                self.assertIn("set -eu", script.read_text())
+
+    def test_help_works_from_a_checkout(self):
+        result = subprocess.run(["bash", str(ROOT / "chat.sh"), "--help"],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--channel", result.stdout)
+
+    def test_the_telegram_wrapper_selects_the_telegram_channel(self):
+        self.assertIn("--channel telegram", (ROOT / "telegram-chat.sh").read_text())
+
+
+@needs
+class BootstrapTests(unittest.TestCase):
+    """`curl ... | chat.sh | bash` has no package beside it and no tty on stdin."""
+
+    def setUp(self):
+        self.work = tempfile.mkdtemp(prefix="bridge-work-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.script = (ROOT / "chat.sh").read_text()
+
+    def pipe(self, raw, args=""):
+        return self.pipe_with({"AGENT_BRIDGE_RAW": raw}, args)
+
+    def pipe_with(self, env, args=""):
+        command = f"cat {ROOT / 'chat.sh'} | bash -s -- {args}".strip()
+        return detached(command, self.work, env)
+
+    def test_a_piped_run_fetches_the_package_and_reaches_the_cli(self):
+        result = self.pipe(f"file://{ROOT}")
+        self.assertNotIn("No module named", result.stderr)
+        self.assertNotIn("Download failed", result.stderr)
+        # Without a terminal the CLI must refuse rather than read the pipe.
+        self.assertIn("Use an interactive terminal.", result.stderr)
+        self.assertEqual(result.returncode, 2)
+
+    def test_a_piped_run_leaves_nothing_behind_in_the_working_directory(self):
+        self.pipe(f"file://{ROOT}")
+        self.assertEqual(os.listdir(self.work), [])
+
+    def test_a_piped_help_run_needs_no_terminal(self):
+        result = self.pipe(f"file://{ROOT}", "--help")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--channel", result.stdout)
+
+    def test_a_missing_module_stops_the_bootstrap_instead_of_half_running(self):
+        partial = tempfile.mkdtemp(prefix="bridge-partial-")
+        self.addCleanup(shutil.rmtree, partial, True)
+        os.mkdir(os.path.join(partial, "chat"))
+        for module in MODULES[:-1]:
+            shutil.copy(ROOT / "chat" / module, os.path.join(partial, "chat", module))
+        result = self.pipe(f"file://{partial}")
+        self.assertIn("Download failed", result.stderr)
+        self.assertEqual(result.returncode, 1)
+
+    def test_the_bootstrap_lists_every_shipped_module(self):
+        shipped = sorted(path.name for path in (ROOT / "chat").glob("*.py"))
+        self.assertEqual(shipped, sorted(MODULES))
+        for module in MODULES:
+            self.assertIn(module, self.script)
+
+    def test_the_default_source_is_the_published_repository(self):
+        self.assertIn("raw.githubusercontent.com/endosome/agent-bridge", self.script)
+
+    def test_the_ref_selects_the_revision_under_the_base(self):
+        """A pinned chat.sh URL must pin chat/*.py too, and offline proves it."""
+        base = tempfile.mkdtemp(prefix="bridge-base-")
+        self.addCleanup(shutil.rmtree, base, True)
+        shutil.copytree(ROOT / "chat", os.path.join(base, "wanted", "chat"))
+        environment = {"AGENT_BRIDGE_BASE": f"file://{base}"}
+
+        chosen = self.pipe_with(dict(environment, AGENT_BRIDGE_REF="wanted"), "--help")
+        self.assertEqual(chosen.returncode, 0, chosen.stderr)
+
+        missing = self.pipe_with(dict(environment, AGENT_BRIDGE_REF="other"), "--help")
+        self.assertIn("Download failed", missing.stderr)
+        self.assertEqual(missing.returncode, 1)
+
+    def test_the_temporary_package_is_removed_when_the_run_is_killed(self):
+        """Reproduces an interrupted piped run: curl blocks, the group is killed."""
+        base = tempfile.mkdtemp(prefix="bridge-slow-")
+        self.addCleanup(shutil.rmtree, base, True)
+        package = os.path.join(base, "ref", "chat")
+        os.makedirs(package)
+        shutil.copy(ROOT / "chat" / "__init__.py", package)
+        os.mkfifo(os.path.join(package, "api.py"))  # curl blocks here forever
+        private = tempfile.mkdtemp(prefix="bridge-tmp-")
+        self.addCleanup(shutil.rmtree, private, True)
+
+        child = subprocess.Popen(
+            ["bash", "-c", f"cat {ROOT / 'chat.sh'} | bash -s -- --help"],
+            cwd=self.work, start_new_session=True, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, TMPDIR=private, AGENT_BRIDGE_BASE=f"file://{base}",
+                     AGENT_BRIDGE_REF="ref"))
+        self.addCleanup(self.reap, child)
+
+        created = self.wait_for(lambda: list(pathlib.Path(private).glob("agent-bridge.*")))
+        self.assertTrue(created, "the bootstrap never created a package directory")
+
+        os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+        child.wait(timeout=30)
+        self.assertTrue(self.wait_for(
+            lambda: not list(pathlib.Path(private).glob("agent-bridge.*"))),
+            "the temporary package directory survived SIGTERM")
+
+    @staticmethod
+    def wait_for(condition, limit=15.0):
+        deadline = time.monotonic() + limit
+        while time.monotonic() < deadline:
+            value = condition()
+            if value:
+                return value
+            time.sleep(0.1)
+        return condition()
+
+    @staticmethod
+    def reap(child):
+        if child.poll() is None:
+            try:
+                os.killpg(os.getpgid(child.pid), signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            child.wait(timeout=10)
+
+    def test_bash_keeps_reading_its_own_script_from_stdin(self):
+        # Reattaching fd 0 in the shell would make bash read the terminal as script.
+        self.assertNotIn("exec 0<", self.script)
+        self.assertIn("<&3", self.script)
+
+
+class CheckScriptTests(unittest.TestCase):
+    def test_check_runs_the_whole_suite_from_anywhere(self):
+        text = (ROOT / "check.sh").read_text()
+        self.assertIn("unittest discover", text)
+        self.assertIn('cd -- "$(dirname -- "$0")"', text)
