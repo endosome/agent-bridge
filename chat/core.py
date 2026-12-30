@@ -1,4 +1,5 @@
 """Transport-independent, display-only chat contract."""
+import sys
 from dataclasses import dataclass
 from typing import Iterator, Optional, Protocol
 
@@ -143,7 +144,11 @@ def incoming(channel: Channel, session: Optional[Session] = None) -> Iterator[st
                 and session.absorb(message)):
             if session.reply_due:
                 session.reply_due = False
-                channel.send(session.announcement(ack=True))
+                try:
+                    channel.send(session.announcement(ack=True))
+                except ChatError as error:
+                    # The peer announces again when it returns; keep listening.
+                    print(error, file=sys.stderr)
             continue
         text = (session.label(message.text, message.kind)
                 if session is not None else message.text)

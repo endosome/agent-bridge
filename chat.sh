@@ -7,7 +7,7 @@ set -eu
 BASE=${AGENT_BRIDGE_BASE:-https://raw.githubusercontent.com/endosome/agent-bridge}
 REF=${AGENT_BRIDGE_REF:-main}
 RAW=${AGENT_BRIDGE_RAW:-$BASE/$REF}
-MODULES="__init__.py api.py cli.py core.py telegram.py"
+MODULES="__init__.py api.py cli.py core.py tailcat.py telegram.py"
 
 # bash leaves BASH_SOURCE unset exactly when it is reading this script from fd 0
 # (`curl ... | bash`). Two things follow: fd 0 is the script, not input, and

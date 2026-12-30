@@ -6,7 +6,7 @@ import threading
 import warnings
 from getpass import GetPassWarning
 
-from . import telegram
+from . import tailcat, telegram
 from .core import ROLES, Channel, ChatError, Session, incoming, safe
 
 # Guided, prompts for what is missing; and direct, prompting for nothing.
@@ -16,6 +16,8 @@ DIRECT = {"telegram": telegram.connect}
 # The token is read from the environment only: a command-line flag would show
 # up in `ps` for every user on the machine.
 TOKEN = "AGENT_BRIDGE_TOKEN"
+# The tailcat address holds a shared secret, so it is environment only too.
+ADDRESS = "AGENT_BRIDGE_TAILCAT_ADDR"
 
 
 def listen(channel: Channel, stopped: threading.Event,
@@ -68,7 +70,16 @@ def main() -> int:
     # python3 -c leaves argv[0] as "-c", so the launcher names itself instead.
     prog = safe(os.environ.get("AGENT_BRIDGE_PROG") or "chat.sh")[:32]
     parser = argparse.ArgumentParser(prog=prog, description="Guided peer chat")
-    parser.add_argument("--channel", choices=sorted(CHANNELS), default="telegram")
+    parser.add_argument("--channel", choices=sorted([*CHANNELS, "tailcat"]),
+                        default="telegram")
+    side = parser.add_mutually_exclusive_group()
+    side.add_argument("--listen", action="store_true",
+                      help="tailcat: wait for the one client named by --peer-key")
+    side.add_argument("--connect", action="store_true",
+                      help=f"tailcat: dial the address in ${ADDRESS}")
+    parser.add_argument("--peer-key",
+                        default=os.environ.get("AGENT_BRIDGE_TAILCAT_PEER_KEY"),
+                        help="tailcat: the connecting side's public nodekey")
     parser.add_argument("--role", choices=sorted(ROLES),
                         default=os.environ.get("AGENT_BRIDGE_ROLE") or None,
                         help="declare this side master or worker; "
@@ -84,6 +95,11 @@ def main() -> int:
     parser.add_argument("room", nargs="?")
     parser.add_argument("peer", nargs="?")
     args = parser.parse_args()
+    direct = args.channel == "tailcat"
+    if direct and not (args.listen or args.connect):
+        parser.error("--channel tailcat needs --listen or --connect.")
+    if not direct and (args.listen or args.connect):
+        parser.error("--listen and --connect belong to --channel tailcat.")
     # A named --peer wins, then the positional, then the environment. Without
     # the named form, `--room-id X --peer-id Y RemoteBot` would read RemoteBot
     # as the group title and leave the peer unset.
@@ -93,13 +109,17 @@ def main() -> int:
     # The peer's numeric id is the anchor; the group id and the peer's username
     # are derived from its first message when they are not supplied.
     unattended = bool(token and args.peer_id)
-    if not unattended and not sys.stdin.isatty():
+    if not direct and not unattended and not sys.stdin.isatty():
         parser.error(
             "Use an interactive terminal, or run without one by setting "
             f"${TOKEN} and passing --peer-id (optionally --room-id and --peer).")
     warnings.simplefilter("error", GetPassWarning)
     try:
         session = Session(args.role)
+        if direct:
+            channel = (tailcat.listen(args.peer_key) if args.listen
+                       else tailcat.connect(os.environ.get(ADDRESS)))
+            return run(channel, session, notes=sys.stderr)
         if unattended:
             channel = DIRECT[args.channel](args.room_id, peer,
                                            args.peer_id, token, room)

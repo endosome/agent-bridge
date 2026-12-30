@@ -132,7 +132,8 @@ class UnattendedContractTests(unittest.TestCase):
         self.assertIn("mkfifo", self.readme)
 
     def test_every_environment_variable_the_cli_reads_is_documented(self):
-        names = set(re.findall(r"AGENT_BRIDGE_[A-Z_]+", self.cli))
+        tailcat = (ROOT / "chat" / "tailcat.py").read_text()
+        names = set(re.findall(r"AGENT_BRIDGE_[A-Z_]+", self.cli + tailcat))
         self.assertIn("AGENT_BRIDGE_TOKEN", names)
         for name in names:
             with self.subTest(name=name):
