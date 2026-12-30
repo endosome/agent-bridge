@@ -1,0 +1,8 @@
+# Windows/WSL download metadata (Mark of the Web)
+*:Zone.Identifier
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

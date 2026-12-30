@@ -1,0 +1,97 @@
+"""Telegram group pairing, polling and addressed bot messages."""
+import re
+import secrets
+from dataclasses import dataclass
+from getpass import getpass
+from typing import Iterator, Optional
+
+from .api import BotAPI
+from .core import Binding, ChatError, Message, safe
+
+
+def updates(api: BotAPI) -> Iterator[dict]:
+    offset = 0
+    while True:
+        batch = api.call("getUpdates", offset=offset, timeout=25,
+                         allowed_updates=["message"])
+        for update in batch:
+            offset = update["update_id"] + 1
+            msg = update.get("message", {})
+            if msg.get("chat", {}).get("type") not in ("group", "supergroup"):
+                continue
+            if "text" in msg and "sender_chat" not in msg and "from" in msg:
+                yield msg
+
+
+def pair(stream: Iterator[dict], title: str, name: str) -> str:
+    nonce = secrets.token_hex(8)
+    print(f"Add your bot at https://t.me/{name}?startgroup={nonce}")
+    print("In the selected group, send this from your personal account if needed:")
+    print(f"/pair@{name} {nonce}")
+    print("Waiting for the matching group. Ctrl+C cancels.")
+    pattern = re.compile(r"/(?:start|pair)@" + re.escape(name) + " " + nonce, re.I)
+    for msg in stream:
+        if msg["from"].get("is_bot") is not False or not pattern.fullmatch(msg["text"]):
+            continue
+        room = msg["chat"]
+        if room.get("title") != title:
+            print("Title mismatch. Check spelling and restart if needed.")
+            continue
+        print(f"Check your pairing message in {safe(title)} (ID {room['id']}).")
+        if input("Type the displayed group ID to confirm: ").strip() != str(room["id"]):
+            raise ChatError("Pairing cancelled.")
+        return str(room["id"])
+    raise ChatError("Pairing ended before confirmation.")
+
+
+@dataclass
+class Telegram:
+    api: BotAPI
+    binding: Binding
+    stream: Iterator[dict]
+    username: str
+    peer: str
+
+    def receive(self) -> Iterator[Message]:
+        prefix = f"/msg@{self.username} "
+        for msg in self.stream:
+            sender = msg["from"]
+            if sender.get("is_bot") is not True:
+                continue
+            if sender.get("username", "").lower() != self.peer.lower():
+                continue
+            text = msg["text"]
+            if text[:len(prefix)].lower() == prefix.lower():
+                yield Message(str(msg["chat"]["id"]), str(sender["id"]), text[len(prefix):])
+
+    def send(self, text: str) -> None:
+        body = f"/msg@{self.peer} {text}"
+        if len(body) > 4096:
+            raise ChatError("Message exceeds the Telegram limit including the address.")
+        self.api.call("sendMessage", chat_id=int(self.binding.room), text=body,
+                      link_preview_options={"is_disabled": True})
+
+
+def setup(title: Optional[str], peer: Optional[str]) -> Telegram:
+    print("1. Each person opens https://t.me/BotFather and creates a dedicated bot (/newbot).")
+    print("2. Enable Bot-to-Bot Communication Mode in /mybots for both bots.")
+    print("3. Create one private group with both people. Each person adds their own bot.")
+    print("Keep tokens private. Group members can read all messages. Never send secrets.")
+    title = title or input("Exact group title: ").strip()
+    if not title:
+        raise ChatError("Group title required.")
+    api = BotAPI(getpass("Your bot token (hidden): ").strip())
+    me = api.call("getMe")
+    if api.call("getWebhookInfo").get("url"):
+        raise ChatError("Webhook active. Use a dedicated bot. No webhook changed.")
+    name = me["username"]
+    print(f"Authenticated as @{name}, ID {me['id']}. Share only these two values directly.")
+    stream = updates(api)
+    room = pair(stream, title, name)
+    peer = (peer or input("Colleague's bot username: ")).strip().lstrip("@")
+    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", peer) or peer.lower() == name.lower():
+        raise ChatError("Invalid or local bot username.")
+    peer_id = input("Colleague's bot ID (verify directly with them): ").strip()
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", peer_id) or peer_id == str(me["id"]):
+        raise ChatError("Invalid or local bot ID.")
+    return Telegram(api, Binding(room, peer_id), stream, name, peer)
