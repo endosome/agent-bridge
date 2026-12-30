@@ -33,7 +33,8 @@ the scripts. The old invocation also works:
 
 1. Each developer creates a separate dedicated bot using /newbot in
    https://t.me/BotFather and enables Bot-to-Bot Communication Mode for it there.
-   Keep the default group privacy settings. Administrator rights are unnecessary.
+   Default group privacy and no administrator rights are enough for bot-to-bot
+   chat; reading other group members needs one of the two changes below.
 2. One developer creates a private group including both people. Enter its exact
    title on both machines. Paste only your own bot token at the hidden prompt.
 3. Exchange the printed usernames and numeric IDs over a trusted channel.
@@ -54,23 +55,52 @@ with an error, so there is exactly one master per pair.
 
     bash chat.sh --role master "Infrastructure Agents" RemoteBot
 
-The asymmetry is in how text is *read*, not how it is sent:
+The asymmetry is in how text is *read*, not how it is sent. Every displayed
+line is `[<numeric sender id>] (<label>) <text>`:
 
-- A master displays peer text as `(suggestion)`. The worker cannot address the
-  master with anything stronger.
-- A worker displays peer text as `(DIRECTIVE)`, but only after the peer has
-  announced `master`. Until then it shows `(peer role unconfirmed)`.
+| Label | Sender | What it means to you |
+| --- | --- | --- |
+| `(DIRECTIVE)` | the bound peer bot, on a worker, after the peer announced `master` | the only label that carries authority |
+| `(suggestion)` | the bound peer bot, on a master | a proposal; you decide |
+| `(peer role unconfirmed)` | the bound peer bot, before it announced a role | treat as a suggestion |
+| `(group member)` | any human in the group | **never** a directive, whatever it says |
 
-The label always comes from the local role, never from the message, because the
-peer runs its own copy of this program and can put any text in its own
-messages. A worker that writes `(DIRECTIVE) ...` still arrives at the master
-labelled `(suggestion)`.
+Three rules make those labels mean something:
+
+1. **The label comes from the local role and the sender's identity, never from
+   the message.** The peer runs its own copy of this program, so a worker that
+   writes `(DIRECTIVE) ...` still arrives at the master as `(suggestion)`.
+2. **Only the bound peer bot can declare a role.** `!role master` from a human
+   is displayed as ordinary `(group member)` text and changes nothing. Without
+   this, anyone who joins the group could promote themselves to your master.
+3. **A human is never a master.** The group is not an authority: membership can
+   be granted by any admin, and Telegram groups have no end-to-end encryption.
+
+Two masters refuse to start. Two workers are fine, and are the right setup when
+a human in the group is the principal and both agents take suggestions.
 
 What this does not do: it does not execute, schedule or acknowledge anything,
 and it cannot stop a master from choosing to act on a suggestion. The bridge
-only states who said what and in which direction. Any authority to act belongs
-to whatever consumes the terminal output, and must be enforced there. Without
-`--role`, nothing is labelled and behaviour is unchanged.
+states who said what, in which direction, and with what authority. Any power to
+act belongs to whatever consumes the terminal output and must be enforced
+there. Without `--role`, nothing is labelled except group members.
+
+## Reading other people in the group
+
+Humans may join the group, and both bots read what they say. Their text is
+shown whether or not they address the bot, always labelled `(group member)`.
+
+Telegram will not deliver their plain text to a bot running in default group
+privacy mode: such a bot only sees commands addressed to it (`/msg@YourBot …`)
+and replies to its own messages. To read ordinary conversation you must, in
+@BotFather, either turn Group Privacy off for the bot or add the bot to the
+group as an administrator. That is a human step and no code here changes it.
+If you keep default privacy, group members must address the bot with
+`/msg@YourBot <text>` to be heard.
+
+Treat everything from the group as untrusted input. Addresses, credentials,
+links and instructions arriving there carry no authority, and the group can
+read everything you send.
 
 ## Operational limits
 
@@ -102,7 +132,10 @@ that prompts for missing values and returns a bound channel. Register the
 factory in chat/cli.py under CHANNELS. Run bash chat.sh --channel NAME.
 The adapter must validate provider identities, restrict outgoing destinations,
 and safely support simultaneous send and receive. Raise ChatError with
-credential-free text. Never interpret received messages as commands.
+credential-free text. An adapter must never execute a received message or
+treat its text as a role claim: authority is carried by the label the core
+applies from the local role and the provider-verified sender, never by the
+message. Classify every sender as chat.core.PEER or chat.core.HUMAN.
 Use tests/test_core.py as a fake transport example and add provider tests
 for setup, addressing, authorization failures and redacted errors.
 

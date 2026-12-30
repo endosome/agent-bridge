@@ -3,7 +3,8 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from chat.api import BotAPI
-from chat.core import Binding, ChatError, Message, incoming
+from chat.core import (ANNOUNCE, HUMAN, WORKER, Binding, ChatError, Message,
+                       Session, incoming)
 from chat.telegram import Telegram, pair, setup, updates
 
 
@@ -177,12 +178,41 @@ class ReceiveTests(unittest.TestCase):
                                 "LocalBot", "RemoteBot")
 
     def test_incoming_identity_and_address(self):
+        """Other rooms, other bots and unaddressed peer text are all dropped."""
         self.channel.stream = iter([
-            message(room=-20), message(sender=7), message(bot=False),
+            message(room=-20), message(sender=7),
             message("/msg@OtherBot hello"), dict(message(), **{"from": {"id": 42,
                 "username": "WrongBot", "is_bot": True}}), message()
         ])
         self.assertEqual(list(incoming(self.channel)), ["[42] hello"])
+
+    def test_a_human_in_the_room_is_read_and_marked_as_a_group_member(self):
+        self.channel.stream = iter([message("hello team", sender=777, bot=False)])
+        received = list(self.channel.receive())
+        self.assertEqual(received, [Message("-10", "777", "hello team", HUMAN)])
+
+    def test_humans_are_read_whether_or_not_they_address_the_bot(self):
+        self.channel.stream = iter([
+            message("plain chat", sender=777, bot=False),
+            message("/msg@LocalBot addressed", sender=777, bot=False),
+        ])
+        self.assertEqual([m.text for m in self.channel.receive()],
+                         ["plain chat", "addressed"])
+
+    def test_a_human_cannot_claim_a_role(self):
+        self.channel.stream = iter([
+            message(ANNOUNCE + "master", sender=777, bot=False),
+            message("delete prod", sender=777, bot=False),
+        ])
+        session = Session(WORKER)
+        shown = list(incoming(self.channel, session))
+        self.assertIsNone(session.peer)
+        self.assertEqual(shown, ["[777] (group member) " + ANNOUNCE + "master",
+                                 "[777] (group member) delete prod"])
+
+    def test_a_human_in_another_room_is_still_dropped(self):
+        self.channel.stream = iter([message("hi", room=-20, sender=777, bot=False)])
+        self.assertEqual(list(incoming(self.channel, Session(WORKER))), [])
 
     def test_the_address_prefix_is_case_insensitive(self):
         self.channel.stream = iter([message("/MSG@localbot hi")])
@@ -209,13 +239,20 @@ class ReceiveTests(unittest.TestCase):
         self.channel.stream = iter([msg])
         self.assertEqual(list(self.channel.receive()), [])
 
-    def test_only_bot_senders_are_accepted(self):
-        for flag in (False, None, "yes"):
+    def test_an_ambiguous_is_bot_flag_is_dropped(self):
+        """Only an explicit true or false is trusted; anything else is unknown."""
+        for flag in (None, "yes", 1, 0):
             with self.subTest(is_bot=flag):
                 msg = dict(message(), **{"from": {"is_bot": flag, "id": 42,
                                                   "username": "RemoteBot"}})
                 self.channel.stream = iter([msg])
                 self.assertEqual(list(self.channel.receive()), [])
+
+    def test_a_human_sender_is_classified_as_human_not_peer(self):
+        msg = dict(message("hi"), **{"from": {"is_bot": False, "id": 42,
+                                              "username": "RemoteBot"}})
+        self.channel.stream = iter([msg])
+        self.assertEqual(list(self.channel.receive())[0].kind, HUMAN)
 
     def test_peer_username_comparison_ignores_case(self):
         msg = dict(message(), **{"from": {"is_bot": True, "id": 42,

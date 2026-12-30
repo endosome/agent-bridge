@@ -6,7 +6,7 @@ from getpass import getpass
 from typing import Iterator, Optional
 
 from .api import BotAPI
-from .core import Binding, ChatError, Message, safe
+from .core import HUMAN, PEER, Binding, ChatError, Message, safe
 
 
 def updates(api: BotAPI) -> Iterator[dict]:
@@ -56,13 +56,21 @@ class Telegram:
         prefix = f"/msg@{self.username} "
         for msg in self.stream:
             sender = msg["from"]
-            if sender.get("is_bot") is not True:
-                continue
-            if sender.get("username", "").lower() != self.peer.lower():
-                continue
-            text = msg["text"]
-            if text[:len(prefix)].lower() == prefix.lower():
-                yield Message(str(msg["chat"]["id"]), str(sender["id"]), text[len(prefix):])
+            room, text = str(msg["chat"]["id"]), msg["text"]
+            addressed = text[:len(prefix)].lower() == prefix.lower()
+            body = text[len(prefix):] if addressed else text
+            if sender.get("is_bot") is True:
+                # Exactly one peer bot, and it must address this bot explicitly.
+                if sender.get("username", "").lower() != self.peer.lower():
+                    continue
+                if not addressed:
+                    continue
+                yield Message(room, str(sender["id"]), body, PEER)
+            elif sender.get("is_bot") is False:
+                # Human members are read whether or not they address this bot.
+                # Telegram only delivers their plain text when group privacy is
+                # off or the bot is an admin; see the README.
+                yield Message(room, str(sender["id"]), body, HUMAN)
 
     def send(self, text: str) -> None:
         body = f"/msg@{self.peer} {text}"

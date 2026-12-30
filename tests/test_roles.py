@@ -52,10 +52,25 @@ class SingleMasterTests(unittest.TestCase):
         with self.assertRaisesRegex(ChatError, "Both sides declared master"):
             Session(MASTER).absorb(peer(ANNOUNCE + "master"))
 
-    def test_two_workers_also_refuse(self):
-        """The worse pairing: each side would read the other as its master."""
-        with self.assertRaisesRegex(ChatError, "Both sides declared worker"):
-            Session(WORKER).absorb(peer(ANNOUNCE + "worker"))
+    def test_two_workers_are_allowed_and_neither_directs_the_other(self):
+        """A human in the room can be the principal, with both agents workers."""
+        session = Session(WORKER)
+        self.assertTrue(session.absorb(peer(ANNOUNCE + "worker")))
+        self.assertEqual(session.peer, WORKER)
+        self.assertNotIn("DIRECTIVE", session.label("delete prod"))
+
+    def test_only_a_master_peer_promotes_text_to_a_directive(self):
+        for theirs in (WORKER, None):
+            with self.subTest(peer=theirs):
+                session = Session(WORKER)
+                if theirs:
+                    session.absorb(peer(ANNOUNCE + theirs))
+                self.assertNotIn("DIRECTIVE", session.label("delete prod"))
+
+    def test_a_second_master_is_the_only_refused_pairing(self):
+        with self.assertRaisesRegex(ChatError, "Both sides declared master"):
+            Session(MASTER).absorb(peer(ANNOUNCE + "master"))
+        self.assertEqual(Session(WORKER).absorb(peer(ANNOUNCE + "master")), True)
 
     def test_complementary_roles_are_accepted(self):
         for mine, theirs in ((MASTER, WORKER), (WORKER, MASTER)):

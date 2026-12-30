@@ -65,3 +65,37 @@ class SecretScanTests(unittest.TestCase):
                  if path.name in {".env", "id_rsa", "id_ed25519"}
                  or path.suffix in {".pem", ".p12", ".pfx", ".key"}]
         self.assertEqual(risky, [])
+
+
+class ReadmeContractTests(unittest.TestCase):
+    """The README is the operating contract two agents are pointed at, so the
+    labels it promises must be the labels the code actually emits."""
+
+    def setUp(self):
+        self.readme = (ROOT / "README.md").read_text()
+
+    def test_every_label_the_code_emits_is_documented(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from chat.core import HUMAN, MASTER, PEER, WORKER, Session
+        emitted = {Session(MASTER).label("x", PEER),
+                   Session(WORKER).label("x", PEER),
+                   Session().label("x", HUMAN)}
+        worker = Session(WORKER)
+        worker.peer = MASTER
+        emitted.add(worker.label("x", PEER))
+        for line in emitted:
+            label = line[:line.index(")") + 1] if ")" in line else None
+            if label:
+                with self.subTest(label=label):
+                    self.assertIn(label, self.readme)
+
+    def test_the_readme_states_the_human_rule_and_the_privacy_requirement(self):
+        for promise in ("never** a directive", "Group Privacy off",
+                        "administrator", "--role master", "--role worker",
+                        "untrusted"):
+            with self.subTest(promise=promise):
+                self.assertIn(promise, self.readme)
+
+    def test_the_readme_no_longer_claims_the_protocol_is_absent(self):
+        self.assertNotIn("no Master/Worker command protocol", self.readme)
