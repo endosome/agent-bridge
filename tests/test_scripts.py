@@ -222,6 +222,57 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("Group title required.", transcript)
         self.assertEqual(status, 1, transcript)
 
+    def stdin_seen_by_python(self, command, feed=b"", env=None):
+        """Run the bootstrap with a cli.py that reports what stdin held."""
+        stub = tempfile.mkdtemp(prefix="bridge-stub-")
+        self.addCleanup(shutil.rmtree, stub, True)
+        os.mkdir(os.path.join(stub, "chat"))
+        for module in MODULES:
+            shutil.copy(ROOT / "chat" / module, os.path.join(stub, "chat", module))
+        with open(os.path.join(stub, "chat", "cli.py"), "w") as handle:
+            handle.write("import sys\n"
+                         "def main():\n"
+                         "    sys.stderr.write('STDIN=%r' % sys.stdin.read())\n"
+                         "    return 0\n")
+        environment = dict(os.environ, AGENT_BRIDGE_RAW=f"file://{stub}", **(env or {}))
+        child = subprocess.run(["setsid", "bash", "-c", command], cwd=self.work,
+                               env=environment, input=feed, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=120)
+        return child.stderr.decode("utf-8", "replace")
+
+    def test_a_piped_run_never_hands_its_own_script_to_the_program(self):
+        """The leak this guards: fd 0 is the script, so python would read the
+        bootstrap's own tail and send `exit "$status"` to the group as chat."""
+        seen = self.stdin_seen_by_python(f"cat {ROOT / 'chat.sh'} | bash -s -- --role worker")
+        self.assertIn("STDIN=''", seen)
+        self.assertNotIn("exit", seen.split("STDIN=")[1])
+        self.assertIn("leaves no stdin for messages", seen)
+
+    def test_a_process_substitution_run_keeps_the_callers_stdin(self):
+        seen = self.stdin_seen_by_python(
+            f"bash <(cat {ROOT / 'chat.sh'}) --role worker", feed=b"a real line\n")
+        self.assertIn("STDIN='a real line\\n'", seen)
+        self.assertNotIn("leaves no stdin", seen)
+
+    def test_stdin_can_be_asserted_when_the_script_itself_came_from_stdin(self):
+        seen = self.stdin_seen_by_python(
+            f"cat {ROOT / 'chat.sh'} | bash -s -- --role worker",
+            feed=b"ignored\n", env={"AGENT_BRIDGE_STDIN": "ok"})
+        self.assertNotIn("leaves no stdin", seen)
+
+    def test_a_redirect_from_a_file_wins_over_an_attached_terminal(self):
+        """How an unattended session is fed: a fifo or file on fd 0 must not be
+        replaced by /dev/tty just because a terminal happens to be attached."""
+        source = os.path.join(self.work, "outbox")
+        with open(source, "w") as handle:
+            handle.write("/quit\n")
+        command = (f"cd {self.work} && bash {ROOT / 'chat.sh'} --help < {source}"
+                   f" && echo REDIRECT-HONOURED")
+        transcript, status = run_on_a_terminal(command, answers=[])
+        self.assertEqual(status, 0, transcript)
+        self.assertIn("REDIRECT-HONOURED", transcript)
+        self.assertNotIn("leaves no stdin", transcript)
+
     def test_bash_keeps_reading_its_own_script_from_stdin(self):
         # Reattaching fd 0 in the shell would make bash read the terminal as script.
         self.assertNotIn("exec 0<", self.script)

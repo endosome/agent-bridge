@@ -108,6 +108,23 @@ class UnattendedContractTests(unittest.TestCase):
     def setUp(self):
         self.readme = (ROOT / "README.md").read_text()
         self.cli = (ROOT / "chat" / "cli.py").read_text()
+        self.bootstrap = (ROOT / "chat.sh").read_text()
+
+    def test_every_environment_variable_the_bootstrap_reads_is_documented(self):
+        names = set(re.findall(r"AGENT_BRIDGE_[A-Z_]+", self.bootstrap))
+        self.assertIn("AGENT_BRIDGE_STDIN", names)
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, self.readme)
+
+    def test_the_readme_names_both_values_the_speaking_side_needs(self):
+        """A side given --room-id but no --peer cannot address a message either,
+        so it waits in adopt() and both sides deadlock."""
+        self.assertIn("must be given both `--room-id` and `--peer`", self.readme)
+
+    def test_the_readme_warns_that_a_piped_run_has_no_stdin(self):
+        self.assertIn("cannot carry messages", self.readme)
+        self.assertIn("mkfifo", self.readme)
 
     def test_every_environment_variable_the_cli_reads_is_documented(self):
         names = set(re.findall(r"AGENT_BRIDGE_[A-Z_]+", self.cli))

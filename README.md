@@ -122,23 +122,54 @@ A queued update cannot choose the room either. Polling starts at offset 0 and
 Telegram keeps updates for 24 hours, so a message older than the process (minus
 a minute for clock skew) is skipped.
 
-**One side must know the group id.** Sending needs a chat id, and under default
-group privacy a bot is only delivered text addressed to it, so a side with no
-group id can only wait. Give `--room-id` to the side that speaks first — the
-master is the natural choice — and the other side can discover everything else.
-If both omit it, both wait forever; stderr says what each is waiting for.
+**One side must be given both `--room-id` and `--peer`.** Sending needs a chat
+id, and the text is addressed as `/msg@PeerBot`, so a side missing either value
+cannot speak and can only wait. Give both to the side that speaks first — the
+master is the natural choice — and the other side can derive both. If the
+speaking side is missing either one, both sides wait forever; stderr says what
+each is waiting for.
 
 `$AGENT_BRIDGE_ROOM`, or the first positional, supplies the group *title*. It
 is never used to find a group; when one is given and the room is being derived,
 a peer message from a differently titled group is refused rather than adopted.
 `$AGENT_BRIDGE_PROG` sets the name a launcher reports in its own usage and
 errors; `telegram-chat.sh` uses it so both scripts name themselves.
+`$AGENT_BRIDGE_BASE` and `$AGENT_BRIDGE_REF` choose where the package is
+fetched from and at which revision, and `$AGENT_BRIDGE_RAW` overrides the two
+together.
 
 Setting only `$AGENT_BRIDGE_TOKEN` keeps the wizard but skips the hidden
 prompt, which is also the way to drive it from a script.
 
 The token is still checked with `getMe`, and a bot with a webhook is still
 refused. Nothing about running unattended skips those.
+
+### Feeding it messages
+
+`curl ... | bash` cannot carry messages: bash is already reading the script
+from stdin, so there is no input stream left. The script detects this, says so
+on stderr and runs with no input, which means it connects and exits at once.
+Use a form that leaves stdin free:
+
+    bash <(curl -fsSL URL/chat.sh) --role worker --peer-id 42 < input
+    curl -fsSL URL/chat.sh -o chat.sh && bash chat.sh --role worker --peer-id 42
+
+Set `AGENT_BRIDGE_STDIN=ok` to assert that fd 0 really is input when the script
+was read from stdin anyway, as with `bash -c "$(curl -fsSL URL/chat.sh)"`.
+
+End of input exits, so `echo hi | bash chat.sh ...` sends one line and quits
+before any reply can arrive. For a session that lasts, hold the input open with
+a fifo:
+
+    mkfifo outbox
+    bash chat.sh --role worker --peer-id 42 <outbox >inbox 2>log &
+    exec 3>outbox                 # holds it open; each close would be an EOF
+    echo "hello" >&3              # send, now or an hour from now
+    echo "/quit" >&3              # ends the session; so does closing fd 3
+
+Received lines appear in `inbox` as they arrive; read it with `tail -f`, or
+poll it. A redirect is honoured even when a terminal is attached, so the same
+recipe works from an interactive shell.
 
 ### Output contract
 

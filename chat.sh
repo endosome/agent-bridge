@@ -28,12 +28,35 @@ else
 fi
 
 cd -- "$root"
-# A piped script leaves stdin on the pipe, and the wizard needs a terminal. Give the
-# terminal to python only: bash is still reading this script from fd 0.
-if [ -t 0 ]; then
+# Decide what python reads from. bash leaves BASH_SOURCE unset exactly when it is
+# reading this script from fd 0 (`curl ... | bash`), and then fd 0 is the script
+# itself: handing it over would make python read the rest of this file and send it
+# to the group as chat. Set AGENT_BRIDGE_STDIN=ok if you know fd 0 is really input,
+# as with `bash -c "$(curl ...)"`.
+if [ -n "${BASH_SOURCE[0]+set}" ] || [ "${AGENT_BRIDGE_STDIN:-}" = ok ]; then
+    script_on_stdin=
+else
+    script_on_stdin=yes
+fi
+
+# When fd 0 is the caller's own stdin, hand it straight over, terminal or not: a
+# redirect from a file or a fifo is how an unattended session is fed, and must
+# not be overridden by a terminal that happens to be attached.
+if [ -z "$script_on_stdin" ]; then
     exec 3<&0
-elif ! { exec 3</dev/tty; } 2>/dev/null; then
-    exec 3<&0
+elif { exec 3</dev/tty; } 2>/dev/null; then
+    :
+else
+    # No terminal and no usable stdin. Run anyway so --help and argument errors
+    # still work, but say why nothing can be typed or piped in.
+    cat >&2 <<'NOTE'
+Note: piping this script into bash leaves no stdin for messages. To send any,
+either run it from a file descriptor:
+    bash <(curl -fsSL URL/chat.sh) --role worker --peer-id 42 < your-input
+or download it first:
+    curl -fsSL URL/chat.sh -o chat.sh && bash chat.sh --role worker --peer-id 42
+NOTE
+    exec 3</dev/null
 fi
 
 status=0
