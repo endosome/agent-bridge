@@ -7,7 +7,7 @@ mode labels incoming text; it still executes nothing.
 
 ## Quick start
 
-On Linux or macOS with Bash, curl and Python 3.10+, either clone the repository
+On Linux or macOS with Bash, curl and Python 3.8+, either clone the repository
 and run it from the checkout:
 
     bash chat.sh

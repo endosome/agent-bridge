@@ -1,6 +1,7 @@
 import io
 import json
 import unittest
+from http.client import IncompleteRead
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler
@@ -103,14 +104,15 @@ class CallTests(unittest.TestCase):
             self.api.call("getMe")
 
     @patch("chat.api.build_opener")
-    def test_missing_keys_and_bad_json_are_reported_generically(self, opener):
+    def test_a_malformed_reply_is_rejected(self, opener):
         cases = [
             body({"result": 1}),
             body([1, 2, 3]),
+            body({"ok": True}),
         ]
         for holder in cases:
             opener.return_value.open.return_value = holder
-            with self.assertRaisesRegex(ChatError, "Check connectivity"):
+            with self.assertRaisesRegex(ChatError, "Telegram rejected"):
                 self.api.call("getMe")
 
     @patch("chat.api.build_opener")
@@ -125,7 +127,7 @@ class CallTests(unittest.TestCase):
     @patch("chat.api.build_opener")
     def test_network_failures_are_reported_generically(self, opener):
         for failure in (OSError("dns"), TimeoutError("slow"),
-                        ConnectionResetError("reset")):
+                        ConnectionResetError("reset"), IncompleteRead(b"")):
             opener.return_value.open.side_effect = failure
             with self.assertRaisesRegex(ChatError, "getMe failed. Check connectivity"):
                 self.api.call("getMe")

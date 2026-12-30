@@ -1,6 +1,7 @@
 """Telegram HTTPS boundary. Never propagate URLs containing credentials."""
 import json
 import re
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -25,7 +26,8 @@ class BotAPI:
         try:
             with client.open(request, timeout=40) as response:
                 data = json.load(response)
-            if data["ok"] is True:
+            if (isinstance(data, dict) and data.get("ok") is True
+                    and "result" in data):
                 return data["result"]
         except HTTPError as exc:
             hints = {
@@ -36,6 +38,6 @@ class BotAPI:
             }
             hint = hints.get(exc.code, "Check bot settings.")
             raise ChatError(f"{method} failed (HTTP {exc.code}). {hint}") from None
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, HTTPException):
             raise ChatError(f"{method} failed. Check connectivity and retry.") from None
         raise ChatError(f"Telegram rejected {method}.")

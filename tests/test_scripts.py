@@ -48,7 +48,10 @@ def run_on_a_terminal(command, answers, limit=60.0):
         if not reaped:
             os.kill(pid, signal.SIGKILL)
             _, status = os.waitpid(pid, 0)
-    return transcript, os.waitstatus_to_exitcode(status)
+    # os.waitstatus_to_exitcode needs 3.9.
+    code = (os.WEXITSTATUS(status) if os.WIFEXITED(status)
+            else -os.WTERMSIG(status))
+    return transcript, code
 
 
 def detached(command, root, env=None):

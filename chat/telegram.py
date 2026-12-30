@@ -39,9 +39,9 @@ def updates(api: BotAPI, started: Optional[int] = None) -> Iterator[dict]:
 
 def pair(stream: Iterator[dict], title: str, name: str) -> str:
     nonce = secrets.token_hex(8)
-    print(f"Add your bot at https://t.me/{name}?startgroup={nonce}")
+    print(f"Add your bot at https://t.me/{safe(name)}?startgroup={nonce}")
     print("In the selected group, send this from your personal account if needed:")
-    print(f"/pair@{name} {nonce}")
+    print(f"/pair@{safe(name)} {nonce}")
     print("Waiting for the matching group. Ctrl+C cancels.")
     pattern = re.compile(r"/(?:start|pair)@" + re.escape(name) + " " + nonce, re.I)
     for msg in stream:
@@ -174,7 +174,7 @@ def connect(room_id: Optional[str], peer: Optional[str], peer_id: str,
         wanted = "the group id" if room_id is None else ""
         wanted = " and ".join(filter(None, [wanted, "" if peer else "its username"]))
         print(f"Waiting for bot {peer_id} to send the first "
-              f"/msg@{me['username']} line, to learn {wanted}. Ctrl+C cancels.",
+              f"/msg@{safe(me['username'])} line, to learn {wanted}. Ctrl+C cancels.",
               file=sys.stderr, flush=True)
         found_room, found_name, first = adopt(
             stream, peer_id, me["username"], room_id, title)
@@ -200,7 +200,7 @@ def setup(title: Optional[str], peer: Optional[str],
     api = BotAPI(token or getpass("Your bot token (hidden): ").strip())
     me = verified(api)
     name = me["username"]
-    print(f"Authenticated as @{name}, ID {me['id']}. Share only these two values directly.")
+    print(f"Authenticated as @{safe(name)}, ID {me['id']}. Share only these two values directly.")
     stream = updates(api)
     room = pair(stream, title, name)
     # Validate the username before asking for the ID, as the prompts imply.

@@ -64,7 +64,7 @@ class ListenTests(unittest.TestCase):
         stopped = threading.Event()
         with captured() as (_out, err):
             cli.listen(channel, stopped)
-        self.assertIn("Unexpected receive failure.", err.getvalue())
+        self.assertIn("Unexpected receive failure (RuntimeError).", err.getvalue())
         self.assertNotIn("secret", err.getvalue())
         self.assertTrue(stopped.is_set())
 
@@ -273,7 +273,7 @@ class MainTests(unittest.TestCase):
         with patch.dict(cli.CHANNELS, {"telegram": setup}):
             code, _out, err = self.run_main([])
         self.assertEqual(code, 1)
-        self.assertIn("Setup failed.", err)
+        self.assertIn("Unexpected failure (RuntimeError).", err)
         self.assertNotIn("SECRETTOKEN", err)
 
     def test_run_failure_code_is_propagated(self):

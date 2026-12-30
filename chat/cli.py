@@ -25,8 +25,10 @@ def listen(channel: Channel, stopped: threading.Event,
             print(line, flush=True)
     except ChatError as error:
         print(error, file=sys.stderr)
-    except Exception:
-        print("Unexpected receive failure.", file=sys.stderr)
+    except Exception as error:
+        # The type only: a message could carry the token-bearing URL.
+        print(f"Unexpected receive failure ({type(error).__name__}).",
+              file=sys.stderr)
     finally:
         stopped.set()
         print("Listener stopped. Press Enter to exit.", file=sys.stderr)
@@ -107,6 +109,7 @@ def main() -> int:
         return 0
     except ChatError as error:
         print(error, file=sys.stderr)
-    except Exception:
-        print("Setup failed. Check terminal, network and channel settings.", file=sys.stderr)
+    except Exception as error:
+        print(f"Unexpected failure ({type(error).__name__}). This may be a bug.",
+              file=sys.stderr)
     return 1
