@@ -1,9 +1,12 @@
 """Telegram group pairing, polling and addressed bot messages."""
 import re
 import secrets
+import sys
+import time
 from dataclasses import dataclass
 from getpass import getpass
-from typing import Iterator, Optional
+from itertools import chain
+from typing import Iterator, Optional, Tuple
 
 from .api import BotAPI
 from .core import HUMAN, PEER, Binding, ChatError, Message, safe
@@ -103,17 +106,75 @@ def checked_id(me: dict, peer_id: str) -> str:
     return peer_id
 
 
-def connect(room_id: str, peer: str, peer_id: str, token: str) -> Telegram:
-    """Bind without prompting. Every value is supplied by the caller, so there
-    is no pairing step and no terminal is required."""
-    room_id = (room_id or "").strip()
-    if not re.fullmatch(r"-?[1-9][0-9]{0,19}", room_id):
-        raise ChatError("Invalid group ID. Use the numeric chat id, e.g. -1001234567890.")
+# Telegram's own clock is used for staleness; allow for modest clock skew so a
+# fast machine does not reject every live message.
+SKEW = 60
+
+
+def adopt(stream: Iterator[dict], peer_id: str, username: str,
+          room_id: Optional[str] = None, title: Optional[str] = None,
+          started: Optional[int] = None) -> Tuple[str, str, dict]:
+    """Learn the room and the peer's username from the peer bot's own message.
+
+    Only fields Telegram sets are trusted: from.id, from.is_bot, chat.id,
+    chat.title and date. Nothing is taken from message text, and a human can
+    never choose the room: anyone able to add a bot to a same-titled group
+    could otherwise capture the session.
+    """
+    prefix = f"/msg@{username} "
+    floor = (int(time.time()) if started is None else started) - SKEW
+    for msg in stream:
+        sender = msg["from"]
+        if sender.get("is_bot") is not True:
+            continue
+        if str(sender.get("id")) != peer_id:
+            continue
+        if int(msg.get("date") or 0) < floor:
+            continue                    # queued from an earlier session
+        if msg["text"][:len(prefix)].lower() != prefix.lower():
+            continue                    # must address this bot
+        room = msg.get("chat", {})
+        if room_id is not None and str(room.get("id")) != room_id:
+            continue
+        if title and room.get("title") != title:
+            raise ChatError(
+                "The peer bot spoke in a group with a different title. "
+                "Check the title, or pass --room-id to pin the group.")
+        return str(room["id"]), sender.get("username") or "", msg
+    raise ChatError("Stopped before the peer bot sent anything.")
+
+
+def connect(room_id: Optional[str], peer: Optional[str], peer_id: str,
+            token: str, title: Optional[str] = None) -> Telegram:
+    """Bind without prompting and without a pairing step.
+
+    The peer's numeric id and the token are required: the id is the anchor the
+    rest is derived from. The group id and the peer's username may be omitted,
+    and are then read from the first message that bot addresses to this one.
+    """
     api = BotAPI(token)
     me = verified(api)
-    peer = checked_name(me, peer or "")
     peer_id = checked_id(me, peer_id or "")
-    return Telegram(api, Binding(room_id, peer_id), updates(api), me["username"], peer)
+    room_id = (room_id or "").strip() or None
+    if room_id is not None and not re.fullmatch(r"-?[1-9][0-9]{0,19}", room_id):
+        raise ChatError("Invalid group ID. Use the numeric chat id, e.g. -1001234567890.")
+    stream = updates(api)
+    if room_id is None or not peer:
+        wanted = "the group id" if room_id is None else ""
+        wanted = " and ".join(filter(None, [wanted, "" if peer else "its username"]))
+        print(f"Waiting for bot {peer_id} to send the first "
+              f"/msg@{me['username']} line, to learn {wanted}. Ctrl+C cancels.",
+              file=sys.stderr, flush=True)
+        found_room, found_name, first = adopt(
+            stream, peer_id, me["username"], room_id, title)
+        room_id = room_id or found_room
+        peer = peer or found_name
+        # Hand the binding message back, or the peer's first line is lost.
+        stream = chain([first], stream)
+        print(f"Bound to group {room_id} and @{peer} (bot {peer_id}). "
+              f"Pin them with --room-id and --peer.", file=sys.stderr, flush=True)
+    peer = checked_name(me, peer)
+    return Telegram(api, Binding(room_id, peer_id), stream, me["username"], peer)
 
 
 def setup(title: Optional[str], peer: Optional[str],

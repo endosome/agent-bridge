@@ -88,25 +88,49 @@ there. Without `--role`, nothing is labelled except group members.
 ## Running without a terminal
 
 The guided wizard needs a terminal and a human to send the pairing message.
-Supply all four values instead and the session prompts for nothing, reads lines
-from stdin and runs with stdin piped:
+Supply the token and the peer bot's numeric id instead, and the session prompts
+for nothing and reads lines from stdin:
 
     export AGENT_BRIDGE_TOKEN=...          # from BotFather; never a flag
-    bash chat.sh --role worker \
+    bash chat.sh --role worker --peer-id 42
+
+Only those two are required. The group id and the peer's username are read from
+the first message that bot addresses to this one, and both are then printed so
+you can pin them. Pass them to skip the wait:
+
+    bash chat.sh --role master \
         --room-id -1001234567890 \
         --peer-id 42 \
         --peer RemoteBot
 
-| Value | Supplied by | Why it cannot be discovered |
+| Value | Supplied by | Can it be derived? |
 | --- | --- | --- |
-| bot token | `$AGENT_BRIDGE_TOKEN` only | only BotFather issues one, and a flag would expose it in `ps` |
-| numeric group id | `--room-id` / `$AGENT_BRIDGE_ROOM_ID` | a bot learns a chat id only from an update, and there is no lookup by title; two silent bots would wait forever, and a same-title group could capture the bot |
-| peer bot username | `--peer` / `$AGENT_BRIDGE_PEER` | identity must be agreed out of band, not asserted in the room |
-| peer bot numeric id | `--peer-id` / `$AGENT_BRIDGE_PEER_ID` | as above; usernames can be re-registered |
-| role | `--role` / `$AGENT_BRIDGE_ROLE` | two agents given the same prompt cannot break symmetry; name the role in each one |
+| bot token | `$AGENT_BRIDGE_TOKEN` only | No. Only BotFather issues one, and a flag would expose it in `ps`. |
+| peer bot numeric id | `--peer-id` / `$AGENT_BRIDGE_PEER_ID` | No. It is the anchor everything else is derived from, and it must be agreed out of band. |
+| numeric group id | `--room-id` / `$AGENT_BRIDGE_ROOM_ID` | Yes, from `chat.id` of the peer's first message. |
+| peer bot username | `--peer` / `$AGENT_BRIDGE_PEER` | Yes, from `from.username` of that same message. |
+| role | `--role` / `$AGENT_BRIDGE_ROLE` | No, and it is never defaulted: a defaulted worker would grant the peer authority nobody chose. |
 
-`$AGENT_BRIDGE_ROOM` supplies the group *title* for the wizard. It is not a
-substitute for `--room-id`: a title is not unique and cannot be verified.
+A value is only ever derived from fields Telegram itself sets — `from.id`,
+`from.is_bot`, `chat.id`, `chat.title`, `date` — on a message from a sender
+already trusted by numeric id. Nothing is taken from message text. In
+particular the bridge will **not** find a group by title, and a human in the
+room can never choose the room: anyone who knows a bot's username may be able
+to add it to a same-titled group, and would then receive what it sends.
+
+A queued update cannot choose the room either. Polling starts at offset 0 and
+Telegram keeps updates for 24 hours, so a message older than the process (minus
+a minute for clock skew) is skipped.
+
+**One side must know the group id.** Sending needs a chat id, and under default
+group privacy a bot is only delivered text addressed to it, so a side with no
+group id can only wait. Give `--room-id` to the side that speaks first — the
+master is the natural choice — and the other side can discover everything else.
+If both omit it, both wait forever; stderr says what each is waiting for.
+
+`$AGENT_BRIDGE_ROOM`, or the first positional, supplies the group *title*. It
+is never used to find a group; when one is given and the room is being derived,
+a peer message from a differently titled group is refused rather than adopted.
 `$AGENT_BRIDGE_PROG` sets the name a launcher reports in its own usage and
 errors; `telegram-chat.sh` uses it so both scripts name themselves.
 

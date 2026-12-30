@@ -58,7 +58,8 @@ class GateTests(unittest.TestCase):
         factory = Mock()
         launch(**{"chat.cli.DIRECT": {"new": {"telegram": factory}},
                   "chat.cli.run": {"return_value": 0}})
-        factory.assert_called_once_with("-1001234567890", "RemoteBot", "42", TOKEN)
+        factory.assert_called_once_with("-1001234567890", "RemoteBot", "42",
+                                        TOKEN, None)
 
     def test_received_lines_go_to_stdout_and_chatter_to_stderr(self):
         _code, _out, _err, mocks = launch(
@@ -66,13 +67,22 @@ class GateTests(unittest.TestCase):
                "chat.cli.run": {"return_value": 0}})
         self.assertTrue(mocks["chat.cli.run"].seen_stderr)
 
-    def test_any_missing_value_falls_back_to_requiring_a_terminal(self):
-        for missing in FULL:
+    def test_only_the_token_and_peer_id_are_mandatory(self):
+        """The group id and the peer's username are derived when omitted."""
+        for missing in ("AGENT_BRIDGE_TOKEN", "AGENT_BRIDGE_PEER_ID"):
             with self.subTest(missing=missing):
                 partial = {k: v for k, v in FULL.items() if k != missing}
                 with self.assertRaises(SystemExit) as caught:
                     launch(values=partial)
                 self.assertEqual(caught.exception.code, 2)
+        for optional in ("AGENT_BRIDGE_ROOM_ID", "AGENT_BRIDGE_PEER"):
+            with self.subTest(optional=optional):
+                partial = {k: v for k, v in FULL.items() if k != optional}
+                code, _out, _err, _m = launch(
+                    values=partial,
+                    **{"chat.cli.DIRECT": {"new": {"telegram": Mock()}},
+                       "chat.cli.run": {"return_value": 0}})
+                self.assertEqual(code, 0)
 
     def test_the_refusal_names_every_value_needed(self):
         with self.assertRaises(SystemExit):
@@ -85,7 +95,7 @@ class GateTests(unittest.TestCase):
                     with self.assertRaises(SystemExit):
                         cli.main()
         text = captured.getvalue()
-        for needed in ("AGENT_BRIDGE_TOKEN", "--room-id", "--peer-id"):
+        for needed in ("AGENT_BRIDGE_TOKEN", "--peer-id"):
             self.assertIn(needed, text)
 
     def test_a_terminal_still_gets_the_wizard(self):
@@ -146,8 +156,8 @@ class ConnectTests(unittest.TestCase):
             self.connect()
 
     def test_invalid_group_ids_are_refused(self):
-        for room in ("", "   ", "abc", "0", "-0", "1.5", "-", "12 34", None,
-                     "-" + "9" * 25):
+        # "" and None now mean "derive it"; see tests/test_discovery.py.
+        for room in ("abc", "0", "-0", "1.5", "-", "12 34", "-" + "9" * 25):
             with self.subTest(room=room):
                 with self.assertRaisesRegex(ChatError, "Invalid group ID"):
                     self.connect(room=room)
@@ -162,11 +172,12 @@ class ConnectTests(unittest.TestCase):
             self.connect(webhook="https://example.com/hook")
 
     def test_the_peer_is_validated_exactly_as_the_wizard_does(self):
-        for peer in ("abc", "bad-name", "LocalBot", "", None, "a" * 33):
+        # "" and None now mean "derive it"; see tests/test_discovery.py.
+        for peer in ("abc", "bad-name", "LocalBot", "a" * 33):
             with self.subTest(peer=peer):
                 with self.assertRaisesRegex(ChatError, "Invalid or local bot username"):
                     self.connect(peer=peer)
-        for peer_id in ("0", "-42", "", None, "abc", "7"):
+        for peer_id in ("0", "-42", "", None, "abc", "7"):   # never derivable
             with self.subTest(peer_id=peer_id):
                 with self.assertRaisesRegex(ChatError, "Invalid or local bot ID"):
                     self.connect(peer_id=peer_id)
@@ -297,27 +308,48 @@ class DocumentedInvocationTests(unittest.TestCase):
     the title slot and the run demanded a terminal.
     """
 
-    def example(self):
+    def examples(self):
+        """Every `bash chat.sh` command in the unattended section, with
+        backslash continuations joined."""
         import pathlib
-        import re
         readme = (pathlib.Path(__file__).resolve().parent.parent
                   / "README.md").read_text()
         block = readme[readme.index("## Running without a terminal"):]
         block = block[:block.index("| Value |")]
-        command = re.search(r"bash chat\.sh (.+?)\n\n", block, re.S).group(1)
-        return [word for word in command.replace("\\\n", " ").split()
-                if word and word != "\\"]
+        lines, found = block.splitlines(), []
+        for index, line in enumerate(lines):
+            stripped = line.strip()
+            if not stripped.startswith("bash chat.sh "):
+                continue
+            command, cursor = stripped, index
+            while command.endswith("\\"):
+                cursor += 1
+                command = command[:-1].rstrip() + " " + lines[cursor].strip()
+            found.append(command.split()[2:])
+        return found
 
-    def test_the_readme_example_runs_without_a_terminal(self):
-        argv = self.example()
+    def test_every_documented_unattended_command_runs_without_a_terminal(self):
+        examples = self.examples()
+        self.assertGreaterEqual(len(examples), 2)
+        for argv in examples:
+            with self.subTest(argv=" ".join(argv)):
+                factory = Mock()
+                code, _out, _err, _m = launch(
+                    argv, values={"AGENT_BRIDGE_TOKEN": TOKEN},
+                    **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
+                       "chat.cli.run": {"return_value": 0}})
+                self.assertEqual(code, 0)
+                factory.assert_called_once()
+
+    def test_the_fully_pinned_example_passes_every_value_through(self):
+        argv = max(self.examples(), key=len)
         self.assertIn("RemoteBot", argv)
         factory = Mock()
-        code, _out, _err, _m = launch(
-            argv, values={"AGENT_BRIDGE_TOKEN": TOKEN},
-            **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
-               "chat.cli.run": {"return_value": 0}})
-        self.assertEqual(code, 0)
-        factory.assert_called_once_with("-1001234567890", "RemoteBot", "42", TOKEN)
+        launch(argv, values={"AGENT_BRIDGE_TOKEN": TOKEN},
+               **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
+                  "chat.cli.run": {"return_value": 0}})
+        factory.assert_called_once_with("-1001234567890", "RemoteBot", "42",
+                                        TOKEN, None)
 
     def test_a_named_peer_beats_the_positional_title_slot(self):
         factory = Mock()
@@ -325,7 +357,7 @@ class DocumentedInvocationTests(unittest.TestCase):
                values={"AGENT_BRIDGE_TOKEN": TOKEN},
                **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
                   "chat.cli.run": {"return_value": 0}})
-        factory.assert_called_once_with("-10", "RemoteBot", "42", TOKEN)
+        factory.assert_called_once_with("-10", "RemoteBot", "42", TOKEN, None)
 
     def test_the_wizard_still_takes_title_then_peer_positionally(self):
         setup = Mock()

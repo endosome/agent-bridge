@@ -88,17 +88,19 @@ def main() -> int:
     peer = args.peer_name or args.peer or os.environ.get("AGENT_BRIDGE_PEER")
     room = args.room or os.environ.get("AGENT_BRIDGE_ROOM")
     token = os.environ.get(TOKEN)
-    unattended = bool(token and args.room_id and args.peer_id and peer)
+    # The peer's numeric id is the anchor; the group id and the peer's username
+    # are derived from its first message when they are not supplied.
+    unattended = bool(token and args.peer_id)
     if not unattended and not sys.stdin.isatty():
         parser.error(
-            "Use an interactive terminal, or supply every value to run without "
-            f"one: ${TOKEN}, --room-id, peer username and --peer-id.")
+            "Use an interactive terminal, or run without one by setting "
+            f"${TOKEN} and passing --peer-id (optionally --room-id and --peer).")
     warnings.simplefilter("error", GetPassWarning)
     try:
         session = Session(args.role)
         if unattended:
             channel = DIRECT[args.channel](args.room_id, peer,
-                                           args.peer_id, token)
+                                           args.peer_id, token, room)
             return run(channel, session, notes=sys.stderr)
         return run(CHANNELS[args.channel](room, peer, token), session)
     except (KeyboardInterrupt, EOFError):
