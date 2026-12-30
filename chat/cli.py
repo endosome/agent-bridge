@@ -76,11 +76,19 @@ def main() -> int:
                              f"${TOKEN} the session needs no terminal")
     parser.add_argument("--peer-id", default=os.environ.get("AGENT_BRIDGE_PEER_ID"),
                         help="the peer bot's numeric id")
-    parser.add_argument("room", nargs="?", default=os.environ.get("AGENT_BRIDGE_ROOM"))
-    parser.add_argument("peer", nargs="?", default=os.environ.get("AGENT_BRIDGE_PEER"))
+    parser.add_argument("--peer", dest="peer_name",
+                        help="the peer bot's username; the positional form is "
+                             "for the guided wizard, where it follows the title")
+    parser.add_argument("room", nargs="?")
+    parser.add_argument("peer", nargs="?")
     args = parser.parse_args()
+    # A named --peer wins, then the positional, then the environment. Without
+    # the named form, `--room-id X --peer-id Y RemoteBot` would read RemoteBot
+    # as the group title and leave the peer unset.
+    peer = args.peer_name or args.peer or os.environ.get("AGENT_BRIDGE_PEER")
+    room = args.room or os.environ.get("AGENT_BRIDGE_ROOM")
     token = os.environ.get(TOKEN)
-    unattended = bool(token and args.room_id and args.peer_id and args.peer)
+    unattended = bool(token and args.room_id and args.peer_id and peer)
     if not unattended and not sys.stdin.isatty():
         parser.error(
             "Use an interactive terminal, or supply every value to run without "
@@ -89,10 +97,10 @@ def main() -> int:
     try:
         session = Session(args.role)
         if unattended:
-            channel = DIRECT[args.channel](args.room_id, args.peer,
+            channel = DIRECT[args.channel](args.room_id, peer,
                                            args.peer_id, token)
             return run(channel, session, notes=sys.stderr)
-        return run(CHANNELS[args.channel](args.room, args.peer, token), session)
+        return run(CHANNELS[args.channel](room, peer, token), session)
     except (KeyboardInterrupt, EOFError):
         return 0
     except ChatError as error:

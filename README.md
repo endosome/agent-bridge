@@ -95,13 +95,13 @@ from stdin and runs with stdin piped:
     bash chat.sh --role worker \
         --room-id -1001234567890 \
         --peer-id 42 \
-        RemoteBot
+        --peer RemoteBot
 
 | Value | Supplied by | Why it cannot be discovered |
 | --- | --- | --- |
 | bot token | `$AGENT_BRIDGE_TOKEN` only | only BotFather issues one, and a flag would expose it in `ps` |
 | numeric group id | `--room-id` / `$AGENT_BRIDGE_ROOM_ID` | a bot learns a chat id only from an update, and there is no lookup by title; two silent bots would wait forever, and a same-title group could capture the bot |
-| peer bot username | first positional / `$AGENT_BRIDGE_PEER` | identity must be agreed out of band, not asserted in the room |
+| peer bot username | `--peer` / `$AGENT_BRIDGE_PEER` | identity must be agreed out of band, not asserted in the room |
 | peer bot numeric id | `--peer-id` / `$AGENT_BRIDGE_PEER_ID` | as above; usernames can be re-registered |
 | role | `--role` / `$AGENT_BRIDGE_ROLE` | two agents given the same prompt cannot break symmetry; name the role in each one |
 

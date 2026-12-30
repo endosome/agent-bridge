@@ -288,3 +288,48 @@ class EndToEndTests(unittest.TestCase):
         ran.assert_not_called()
         shelled.assert_not_called()
         opened.assert_not_called()
+
+
+class DocumentedInvocationTests(unittest.TestCase):
+    """The README's own unattended example must take the unattended path.
+
+    It did not: `room` is declared before `peer`, so a bare username landed in
+    the title slot and the run demanded a terminal.
+    """
+
+    def example(self):
+        import pathlib
+        import re
+        readme = (pathlib.Path(__file__).resolve().parent.parent
+                  / "README.md").read_text()
+        block = readme[readme.index("## Running without a terminal"):]
+        block = block[:block.index("| Value |")]
+        command = re.search(r"bash chat\.sh (.+?)\n\n", block, re.S).group(1)
+        return [word for word in command.replace("\\\n", " ").split()
+                if word and word != "\\"]
+
+    def test_the_readme_example_runs_without_a_terminal(self):
+        argv = self.example()
+        self.assertIn("RemoteBot", argv)
+        factory = Mock()
+        code, _out, _err, _m = launch(
+            argv, values={"AGENT_BRIDGE_TOKEN": TOKEN},
+            **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
+               "chat.cli.run": {"return_value": 0}})
+        self.assertEqual(code, 0)
+        factory.assert_called_once_with("-1001234567890", "RemoteBot", "42", TOKEN)
+
+    def test_a_named_peer_beats_the_positional_title_slot(self):
+        factory = Mock()
+        launch(["--room-id", "-10", "--peer-id", "42", "--peer", "RemoteBot"],
+               values={"AGENT_BRIDGE_TOKEN": TOKEN},
+               **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
+                  "chat.cli.run": {"return_value": 0}})
+        factory.assert_called_once_with("-10", "RemoteBot", "42", TOKEN)
+
+    def test_the_wizard_still_takes_title_then_peer_positionally(self):
+        setup = Mock()
+        launch(["Infrastructure Agents", "RemoteBot"], values={}, isatty=True,
+               **{"chat.cli.CHANNELS": {"new": {"telegram": setup}},
+                  "chat.cli.run": {"return_value": 0}})
+        setup.assert_called_once_with("Infrastructure Agents", "RemoteBot", None)
