@@ -325,10 +325,11 @@ its Telegram half. The others use the real services:
 
     bash e2e/run.sh
     bash e2e/run.sh tailcat-live
-    bash e2e/run.sh telegram-live    # needs two bots and a group
+    bash e2e/run.sh telegram-live    # first set up two bots and a group
 
 GitHub Actions runs `check.sh` and the offline level on every push. The live
-levels are run locally.
+levels are run locally; how to
+[set up the Telegram bots](e2e/README.md#level-2-telegram) is described there.
 
 The original wizard is now split into typed modules. Keep provider-specific
 imports and setup in adapters. The core receives opaque string IDs and display

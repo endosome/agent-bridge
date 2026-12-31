@@ -47,17 +47,85 @@ on one machine, over the public relays.
 
 ## Level 2: Telegram
 
-Needs two dedicated bots, both with Bot-to-Bot Communication Mode enabled in
-@BotFather, and one group containing both. One Telegram account can own the
-bots and the group. Set:
+Run locally. It needs two bots and a private group of their own. Set them up
+once, then run the tests as often as you like. You need bash, curl and Python 3;
+Docker is not needed.
 
-    E2E_TG_TOKEN_A, E2E_TG_TOKEN_B   the bot tokens
-    E2E_TG_GROUP_ID                  the group's numeric id
+### 1. Create two bots
 
-or put those lines in a file readable only by you and name it in `E2E_TG_FILE`.
-Nothing else may poll these bots meanwhile. A preflight checks the tokens,
-webhooks and one line each way, and names what is wrong. A run takes a few
-minutes and paces itself under Telegram's 20 messages a minute per bot.
+In Telegram, open [@BotFather](https://t.me/BotFather). For each bot send
+`/newbot`, then a display name (anything), then a username, which must be
+unique, 5 to 32 characters and end in `bot`. For example:
+
+    /newbot
+    Agent Bridge E2E A
+    <something_unique>_a_bot
+
+BotFather replies with the bot's token. Keep it private: anyone who has it
+controls the bot. Use new bots that nothing else polls, and set no webhook.
+
+### 2. Enable Bot-to-Bot Communication Mode
+
+In @BotFather, enable **Bot-to-Bot Communication Mode** for both bots. Telegram
+requires it on at least one of the two for bots to hear each other in a group.
+Look in the bot's settings, both in BotFather's mini app (the **Open** button)
+and under `/mybots`. Telegram's documentation does not give the exact menu path.
+The preflight (step 6) tells you whether it worked.
+
+Leave Group Privacy at its default. The bots do not need to be administrators.
+
+### 3. Create the group
+
+Create a new private group with you and the two bots. Use it for nothing else:
+the tests post many messages, some very long. One Telegram account can own both
+bots and the group.
+
+### 4. Save the tokens
+
+In a file outside the repository that only you can read:
+
+    mkdir -p ~/.config
+    (umask 077; nano ~/.config/agent-bridge-e2e.env)
+
+One setting a line, no quotes or spaces:
+
+    E2E_TG_TOKEN_A=<first bot's token>
+    E2E_TG_TOKEN_B=<second bot's token>
+
+### 5. Add the group ID
+
+Send `/start@<first bot's username>` in the group, then run:
+
+    ( . ~/.config/agent-bridge-e2e.env
+      printf 'url="https://api.telegram.org/bot%s/getUpdates"\n' "$E2E_TG_TOKEN_A" |
+        curl -s -K - | grep -o '"chat":{"id":-[0-9]*' | sort -u )
+
+Add the number, with its minus sign, to the same file:
+
+    E2E_TG_GROUP_ID=-1234567890
+
+If nothing prints, send the message again. If the group later becomes a
+supergroup its ID changes (it then starts with `-100`): repeat this step.
+
+### 6. Run
+
+From the repository:
+
+    E2E_TG_FILE=$HOME/.config/agent-bridge-e2e.env bash e2e/run.sh telegram-live
+
+The three settings can also be environment variables. A preflight checks the
+tokens, the webhooks and one line each way before any test, and names what is
+wrong. A run takes a few minutes, pacing itself under Telegram's limit of 20
+messages a minute per bot. Do not run two at once.
+
+| Preflight says | What to do |
+| --- | --- |
+| `Not set: ...` | Check the file's path and the setting names. |
+| `chmod 600 it first` | `chmod 600` the file. |
+| `HTTP 401` | The token is wrong or was revoked. |
+| `HTTP 400` or `403` on `sendMessage` | Check the group ID and that the bot is in the group. |
+| `HTTP 409` | Something else is polling that bot. Stop it. |
+| `never received` | Bot-to-Bot Communication Mode is off (step 2), or a bot is not in the group. |
 
 ## Manual check
 
