@@ -1,0 +1,7 @@
+FROM python:3.13-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl openssl util-linux \
+ && rm -rf /var/lib/apt/lists/*
+# The image ships no bytecode, and the launcher's -B never writes any: without
+# this every side spends seconds compiling the standard library.
+RUN python3 -m compileall -q /usr/local/lib >/dev/null

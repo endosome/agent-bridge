@@ -1,0 +1,22 @@
+# Two targets: `side` runs the bridge with a released tailcat, `relay` is a DERP
+# server built from the Tailscale version that release uses (see its go.mod).
+FROM golang:1.27 AS build
+RUN CGO_ENABLED=0 go install tailscale.com/cmd/derper@v1.105.0-pre.0.20261118173401-6a92f86aceb2
+
+FROM debian:trixie-slim AS relay
+COPY --from=build /go/bin/derper /usr/local/bin/derper
+
+FROM python:3.13-slim AS side
+ARG TARGETARCH
+RUN set -eu; \
+    apt-get update; apt-get install -y --no-install-recommends curl ca-certificates; \
+    rm -rf /var/lib/apt/lists/*; \
+    case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+      amd64) arch=amd64; sum=46a243659c28249f42702ecad4af136a388d5c8f7a77a7eaaa77f98495d5ba61 ;; \
+      arm64) arch=arm64; sum=15146751ae42730c93fa13ebf609c462c8d167bcfda0b67f8f9c337eb4981e99 ;; \
+      *) echo "no pinned tailcat for this architecture" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/t.tgz "https://github.com/tailscale/tailcat/releases/download/v0.8.0/tailcat_0.8.0_linux_$arch.tar.gz"; \
+    echo "$sum  /tmp/t.tgz" | sha256sum -c -; \
+    tar -xzf /tmp/t.tgz -C /usr/local/bin tailcat; rm /tmp/t.tgz; \
+    python3 -m compileall -q /usr/local/lib >/dev/null

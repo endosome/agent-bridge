@@ -1,0 +1,19 @@
+name: tests
+
+# Offline tests only. The live levels are run locally; running them here is a
+# TODO, described in e2e/README.md.
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash check.sh
+      - run: bash e2e/run.sh

@@ -319,9 +319,20 @@ real two-process test, worth doing after a `tailcat` upgrade:
 
     AGENT_BRIDGE_LIVE_TAILCAT=1 bash check.sh
 
- Live acceptance requires the two-way test above. The original
-wizard is now split into typed modules. Keep provider-specific imports and
-setup in adapters. The core receives opaque string IDs and display text.
+End-to-end tests start real processes through `chat.sh`; see
+[e2e/README.md](e2e/README.md). The first level is offline and needs Docker for
+its Telegram half. The others use the real services:
+
+    bash e2e/run.sh
+    bash e2e/run.sh tailcat-live
+    bash e2e/run.sh telegram-live    # needs two bots and a group
+
+GitHub Actions runs `check.sh` and the offline level on every push. The live
+levels are run locally.
+
+The original wizard is now split into typed modules. Keep provider-specific
+imports and setup in adapters. The core receives opaque string IDs and display
+text.
 
 To add a chat-service channel, implement chat.core.Channel and a setup(room, peer) factory
 that prompts for missing values and returns a bound channel. Register the
