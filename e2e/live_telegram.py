@@ -107,7 +107,7 @@ def preflight():
         if not arrived:
             raise Preflight(
                 f"Bot {receiver} never received bot {sender}'s line. Enable Bot-to-Bot "
-                "Communication Mode for both bots in @BotFather, check that both are "
+                "Communication Mode for both bots (@BotFather, /setbot2bot), check that both are "
                 "in the group, and that nothing else is polling them.")
     # Confirm what was read, so no side of the tests starts on it.
     for label in "AB":
@@ -194,7 +194,8 @@ class LiveTelegram(unittest.TestCase):
         a.write("y" * (limit + 1))
         a.expect("exceeds the Telegram limit", "err")
         a.write(f"{self.tag} tab \t bell \x07 café back\\slash <b>&amp;")
-        b.expect(f"(DIRECTIVE) {self.tag} tab \\t bell \\x07 café back\\slash <b>&amp;\n")
+        # Telegram itself turns the tab and the bell into spaces.
+        b.expect(f"(DIRECTIVE) {self.tag} tab   bell   café back\\slash <b>&amp;\n")
         self.assertNotIn("HTTP 4", a.err)
 
     def test_burst_last_line_and_end_of_input(self):

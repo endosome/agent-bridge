@@ -25,8 +25,9 @@ fails if `CI` is set.
 The fake is our reading of Telegram, not Telegram. The live level checks that
 lines addressed with `/msg@Peer` are delivered between the two bots, that the
 4096 limit counts characters as the code does (an emoji is one), and that a
-second poller gets 409. **It has not been run against Telegram yet**, so until
-it has, those are assumptions too, like the rest:
+second poller gets 409. It also showed that Telegram turns a tab or a bell
+character into a space, which the fake does not: it passes them through, to
+test our own escaping. Everything else is assumed:
 
 - Updates stay queued until a `getUpdates` with a higher `offset`.
 - A bot gets a person's message only if it addresses the bot, or the bot has
@@ -66,11 +67,15 @@ controls the bot. Use new bots that nothing else polls, and set no webhook.
 
 ### 2. Enable Bot-to-Bot Communication Mode
 
-In @BotFather, enable **Bot-to-Bot Communication Mode** for both bots. Telegram
-requires it on at least one of the two for bots to hear each other in a group.
-Look in the bot's settings, both in BotFather's mini app (the **Open** button)
-and under `/mybots`. Telegram's documentation does not give the exact menu path.
-The preflight (step 6) tells you whether it worked.
+In @BotFather:
+
+1. Send `/setbot2bot`.
+2. Select the first bot.
+3. Choose **Enable**.
+
+Repeat for the second bot. Telegram requires the mode on at least one of the two
+for bots to hear each other in a group; enable both. The preflight (step 6)
+tells you whether it worked.
 
 Leave Group Privacy at its default. The bots do not need to be administrators.
 
@@ -125,7 +130,7 @@ messages a minute per bot. Do not run two at once.
 | `HTTP 401` | The token is wrong or was revoked. |
 | `HTTP 400` or `403` on `sendMessage` | Check the group ID and that the bot is in the group. |
 | `HTTP 409` | Something else is polling that bot. Stop it. |
-| `never received` | Bot-to-Bot Communication Mode is off (step 2), or a bot is not in the group. |
+| `never received` | Bot-to-Bot Communication Mode is off (`/setbot2bot`, step 2), or a bot is not in the group. |
 
 ## Manual check
 
