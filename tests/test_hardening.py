@@ -17,8 +17,8 @@ from urllib.error import HTTPError, URLError
 
 from agent_bridge import cli, tailcat, telegram
 from agent_bridge.api import BotAPI
-from agent_bridge.core import (Binding, BridgeError, Message, RateLimit, Session,
-                               TransientError, incoming)
+from agent_bridge.core import (Binding, BridgeError, Message, RateLimit, RateLimited,
+                               Session, TransientError, incoming)
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = 1_800_000_000
@@ -352,11 +352,8 @@ class QuitWhilePrintingTests(unittest.TestCase):
         self.assertEqual(process.returncode, 0, errors.decode())
 
 
-_KEPT = []
-
-
 class ExitPrintTests(unittest.TestCase):
-    """The two branches the subprocess test above reaches, checked in process."""
+    """The branch the subprocess test above reaches, checked in process."""
 
     def test_no_line_is_started_once_the_exit_has_begun(self):
         channel = Mock(binding=Binding("r", "p"))
@@ -366,35 +363,6 @@ class ExitPrintTests(unittest.TestCase):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             cli.listen(channel, threading.Event(), finished=finished)
         self.assertEqual(out.getvalue(), "")
-
-    def test_a_reader_that_has_stopped_cannot_hold_the_exit(self):
-        stuck, writing = threading.Event(), threading.Event()
-        self.addCleanup(stuck.set)
-
-        def write(text):
-            writing.set()
-            stuck.wait(30)
-
-        def receive():
-            yield Message("r", "p", "never read")
-
-        def typed():
-            writing.wait(10)
-            return "/quit"
-
-        channel = Mock(binding=Binding("r", "p"), receive=receive)
-        # Kept for good: the listener is left inside print(), which before
-        # Python 3.10 does not hold on to the stream it is writing to.
-        stream = Mock(write=write)
-        _KEPT.append(stream)
-        began = time.monotonic()
-        with patch.object(cli, "PRINT_GRACE", 0.05), \
-                patch.object(cli, "_abandon") as abandon, \
-                patch("builtins.input", typed), \
-                patch.object(sys, "stdout", stream):
-            self.assertEqual(cli.run(channel, notes=io.StringIO()), 0)
-        self.assertLess(time.monotonic() - began, 5)
-        abandon.assert_called_once_with(0)
 
 
 class LoopProtectionTests(unittest.TestCase):
@@ -521,19 +489,50 @@ class ReviewTests(unittest.TestCase):
                 tailcat.connect("tc" + "A" * 40)
 
 
-class AbandonTests(unittest.TestCase):
-    def test_a_reader_that_never_resumes_cannot_abort_or_hang_the_exit(self):
-        program = MID_PRINT.replace("from agent_bridge import cli",
-                                    "from agent_bridge import cli\ncli.PRINT_GRACE = 0.2")
-        process = subprocess.Popen(
-            [sys.executable, "-I", "-B", "-c", program], cwd=ROOT,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.addCleanup(process.communicate)
-        self.addCleanup(process.kill)
-        time.sleep(1.5)
-        process.stdin.write(b"/quit\n")
-        process.stdin.flush()
-        self.assertEqual(process.wait(20), 0)
+class StalledReaderTests(unittest.TestCase):
+    def test_quit_is_read_and_exits_0_though_nothing_drains_stdout(self):
+        # The flood starts at once, so it is stuck before input() is reached.
+        program = MID_PRINT.replace("time.sleep(0.5)", "pass").replace(
+            "from agent_bridge import cli",
+            "from agent_bridge import cli\ncli.PRINT_GRACE = 0.2")
+        for _ in range(8):
+            process = subprocess.Popen(
+                [sys.executable, "-I", "-B", "-c", program], cwd=ROOT,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE)
+            self.addCleanup(process.communicate)
+            self.addCleanup(process.kill)
+            process.stdin.write(b"/quit\n")
+            process.stdin.flush()
+            self.assertEqual(process.wait(20), 0)
+
+
+class ResendTests(unittest.TestCase):
+    def send(self, *outcomes):
+        api = Mock(call=Mock(side_effect=outcomes))
+        channel = telegram.Telegram(api, Binding("-10", "42"), iter(()), "Me", "Peer")
+        with patch("time.sleep") as sleep, contextlib.redirect_stderr(io.StringIO()):
+            try:
+                channel.send("hi")
+            finally:
+                self.calls, self.waits = api.call.call_count, sleep.call_args_list
+
+    def test_a_rate_limited_send_is_repeated_after_the_asked_wait(self):
+        self.send(RateLimited("429", 7), {})
+        self.assertEqual((self.calls, self.waits[0].args), (2, (7,)))
+
+    def test_it_gives_up_after_three_resends_or_a_long_wait(self):
+        with self.assertRaises(RateLimited):
+            self.send(*[RateLimited("429")] * 4)
+        self.assertEqual(self.calls, 4)
+        with self.assertRaises(RateLimited):
+            self.send(RateLimited("429", 61))
+        self.assertEqual(self.calls, 1)
+
+    def test_any_other_failure_is_not_repeated(self):
+        with self.assertRaises(TransientError):
+            self.send(TransientError("502"), {})
+        self.assertEqual(self.calls, 1)
 
 
 class TextTests(unittest.TestCase):

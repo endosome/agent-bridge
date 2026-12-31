@@ -1,6 +1,5 @@
 """Interactive channel selection and terminal lifecycle."""
 import argparse
-import atexit
 import os
 import signal
 import sys
@@ -24,6 +23,21 @@ ADDRESS = "AGENT_BRIDGE_TAILCAT_ADDR"
 PRINT_GRACE = 5      # seconds an exit waits for a line still being written
 
 
+def _emit(line: str) -> None:
+    """Write a received line past sys.stdout's buffer. A listener blocked on a
+    reader that has stopped must hold no lock of the stream: input() flushes
+    stdout, so /quit would never be read, and shutdown would abort."""
+    out = sys.stdout
+    try:
+        fd = out.fileno()
+    except (AttributeError, OSError, ValueError):     # not backed by a file
+        print(line, file=out, flush=True)
+        return
+    data = (line + "\n").encode(out.encoding or "utf-8", "backslashreplace")
+    while data:
+        data = data[os.write(fd, data):]
+
+
 def listen(channel: Channel, stopped: threading.Event,
            session: Session = None, on_stop=None,
            printing: threading.Lock = None,
@@ -33,7 +47,7 @@ def listen(channel: Channel, stopped: threading.Event,
         for line in incoming(channel, session):
             with printing:
                 if finished is None or not finished.is_set():
-                    print(line, flush=True)
+                    _emit(line)
     except BridgeError as error:
         print(error, file=sys.stderr)
     except Exception as error:
@@ -45,17 +59,6 @@ def listen(channel: Channel, stopped: threading.Event,
         print("Listener stopped.", file=sys.stderr, flush=True)
         if on_stop is not None:
             on_stop()
-
-
-def _abandon(status: int) -> None:
-    """Leave while the listener is stuck writing to a reader that has stopped:
-    a normal shutdown would abort on its lock, or never finish. Cleanup still
-    runs, so no tailcat is left behind."""
-    atexit._run_exitfuncs()
-    try:
-        sys.stderr.flush()
-    finally:
-        os._exit(status)
 
 
 class _ListenerStopped(Exception):
@@ -89,7 +92,7 @@ def run(channel: Channel, session: Session = None, notes=None,
                 signal.pthread_kill(main_thread, signal.SIGUSR1)
                 finished.wait(0.5)
 
-    status, held = 1, None
+    status, held, sending = 1, None, None
     try:
         if session is not None:
             session.sends = limit
@@ -127,10 +130,12 @@ def run(channel: Channel, session: Session = None, notes=None,
                     held = line
                     limit.wait()
                     held = None
+                sending = line
                 try:
                     channel.send(line)
                 except BridgeError as error:
                     print(error, file=sys.stderr)
+                sending = None
         return status
     except _ListenerStopped:
         return status
@@ -141,6 +146,9 @@ def run(channel: Channel, session: Session = None, notes=None,
         if held is not None:
             print(f"Not sent: {safe(held)[:200]} (nor any input after it).",
                   file=sys.stderr, flush=True)
+        if sending is not None:       # stopped inside the send, or its retry
+            print(f"May not have been sent: {safe(sending)[:200]}",
+                  file=sys.stderr, flush=True)
         finished.set()
         if interrupt:
             # After a wake-up one more signal may be on its way, and the
@@ -148,13 +156,10 @@ def run(channel: Channel, session: Session = None, notes=None,
             signal.signal(signal.SIGUSR1,
                           signal.SIG_IGN if stopped.is_set()
                           else previous or signal.SIG_DFL)
-        # Python aborts at shutdown if the daemon listener is inside a write to
-        # stdout. Let that line finish; no other starts once `finished` is set.
-        # Bounded, so that a reader that has stopped cannot keep us here.
+        # Let a line being written finish; no other starts once `finished` is
+        # set. Bounded, so that a reader that has stopped cannot keep us here.
         if printing.acquire(timeout=PRINT_GRACE):
             printing.release()
-        else:
-            _abandon(status)
 
 
 def _tolerate_bad_text() -> None:

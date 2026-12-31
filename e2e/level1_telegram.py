@@ -116,17 +116,39 @@ class Only(Telegram):
         b.expect("(DIRECTIVE) after the limit")
         self.assertIsNone(b.status)
 
-    def test_429_while_sending_is_reported_and_not_resent(self):
+    def test_429_while_sending_is_sent_again_once(self):
         a, b = self.pair()
         before = a.bot.count("sendMessage")
-        FAKE.fail(a.bot, "sendMessage", 429, retry_after=1)
+        FAKE.fail(a.bot, "sendMessage", 429, retry_after=2)
         a.write("refused once")
-        a.expect("sendMessage failed (HTTP 429)", "err")
+        a.expect("Sending again in 2s.", "err")
+        b.expect("refused once")
         time.sleep(3)
-        self.assertEqual(a.bot.count("sendMessage"), before + 1)
+        self.assertEqual(a.bot.count("sendMessage"), before + 2)
+        self.assertEqual(b.out.count("refused once"), 1)
+
+    def test_a_lasting_429_is_reported_after_three_resends(self):
+        a, b = self.pair()
+        before = a.bot.count("sendMessage")
+        for _ in range(4):
+            FAKE.fail(a.bot, "sendMessage", 429, retry_after=1)
+        a.write("never accepted")
+        a.expect("sendMessage failed (HTTP 429). Rate limited. Wait before "
+                 "retrying.\n", "err")
+        time.sleep(3)
+        self.assertEqual(a.bot.count("sendMessage"), before + 4)
         a.write("the next one")
         b.expect("the next one")
-        self.assertNotIn("refused once", b.out)
+        self.assertNotIn("never accepted", b.out)
+
+    def test_a_server_error_while_sending_is_not_resent(self):
+        a, b = self.pair()
+        before = a.bot.count("sendMessage")
+        FAKE.fail(a.bot, "sendMessage", 502)
+        a.write("maybe delivered")
+        a.expect("sendMessage failed (HTTP 502)", "err")
+        time.sleep(3)
+        self.assertEqual(a.bot.count("sendMessage"), before + 1)
 
     def test_third_bot_is_refused(self):
         third = FAKE.bot()

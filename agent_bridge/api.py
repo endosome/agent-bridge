@@ -7,7 +7,7 @@ from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from .core import BridgeError, TransientError
+from .core import BridgeError, RateLimited, TransientError
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -53,7 +53,9 @@ class BotAPI:
                 if isinstance(moved, int):
                     hint = f"The group has a new id: {moved}. Restart with --room-id."
             text = f"{method} failed (HTTP {exc.code}). {hint}"
-            if exc.code == 429 or exc.code >= 500:
+            if exc.code == 429:
+                raise RateLimited(text, _retry_after(exc)) from None
+            if exc.code >= 500:
                 raise TransientError(text, _retry_after(exc)) from None
             raise BridgeError(text) from None
         except (OSError, ValueError, HTTPException):

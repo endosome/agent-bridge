@@ -16,12 +16,12 @@ and run it from the checkout:
 or run the launcher straight from the published copy, which downloads the Python
 package into a temporary directory and removes it again on exit:
 
-    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh | bash
+    curl --proto '=https' -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh | bash
 
 Pin both halves to one commit by passing the same revision twice, because the
 URL pins only the launcher:
 
-    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/<sha>/agent-bridge.sh |
+    curl --proto '=https' -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/<sha>/agent-bridge.sh |
         AGENT_BRIDGE_REF=<sha> bash
 
 The wizard is interactive and needs a terminal. To run with stdin piped and no
@@ -194,15 +194,17 @@ from stdin, so there is no input stream left. The script detects this, says so
 on stderr and runs with no input, which means it connects and exits at once.
 Use a form that leaves stdin free:
 
-    bash <(curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh) --role worker --peer-id 42 < input
-    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh -o agent-bridge.sh && bash agent-bridge.sh --role worker --peer-id 42
+    bash <(curl --proto '=https' -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh) --role worker --peer-id 42 < input
+    dir=$(mktemp -d) && curl --proto '=https' -fsSL -o "$dir/agent-bridge.sh" \
+        https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh &&
+        bash "$dir/agent-bridge.sh" --role worker --peer-id 42
 
 For the same reason a piped run always fetches the package rather than
 importing a `agent_bridge/` directory from the current directory: the token is in its
 environment, and nobody vouched for whatever is sitting in that directory. Run
 it from a checkout if you mean to use a checkout. Set `AGENT_BRIDGE_STDIN=ok`
 to assert that fd 0 really is input when the script was read from stdin anyway,
-as with `bash -c "$(curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh)"`; it does not re-enable that import.
+as with `bash -c "$(curl --proto '=https' -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh)"`; it does not re-enable that import.
 
 End of input exits, so `echo hi | bash agent-bridge.sh ...` sends one line and quits
 before any reply can arrive. For a session that outlives the shell that started
@@ -325,9 +327,11 @@ works as in "Feeding it messages", and received lines read
 - Receiving is retried by itself after a network error, a rate limit or a
   Telegram server error, waiting longer each time. A bad token, a lost
   permission or a second poller ends the program.
-- Sending is never retried, because that could repeat an order. A send that
-  fails is reported on stderr and may or may not have arrived: check Telegram.
-  No attachments or history synchronization.
+- A send Telegram refuses as too fast (429) was not accepted, so it is sent
+  again after the wait Telegram asks for: up to 3 times, unless that wait is
+  over a minute. No other failed send is retried, because that could repeat an
+  order; it is reported on stderr and may or may not have arrived: check
+  Telegram. No attachments or history synchronization.
 - If the group is upgraded to a supergroup it gets a new ID. The program stops
   and prints it; restart both sides with `--room-id` set to it.
 - The HTTP client uses system TLS trust and skips proxies and redirects.

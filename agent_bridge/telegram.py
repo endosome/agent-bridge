@@ -9,8 +9,8 @@ from itertools import chain
 from typing import Iterator, Optional, Tuple
 
 from .api import BotAPI
-from .core import (HUMAN, PEER, Binding, BridgeError, Message, TransientError,
-                   safe)
+from .core import (HUMAN, PEER, Binding, BridgeError, Message, RateLimited,
+                   TransientError, safe)
 
 
 # Telegram's own clock is used for staleness. The margin lets a side that is
@@ -19,6 +19,8 @@ from .core import (HUMAN, PEER, Binding, BridgeError, Message, TransientError,
 SKEW = 60
 PINNED_SKEW = 5
 MAX_BACKOFF = 30
+RESENDS = 3          # after a 429, which means the message was not accepted
+MAX_WAIT = 60        # longer than this and the line is reported instead
 
 
 def clock_offset(api: BotAPI) -> float:
@@ -131,8 +133,18 @@ class Telegram:
         body = f"/msg@{self.peer} {text}"
         if len(body) > 4096:
             raise BridgeError("Message exceeds the Telegram limit including the address.")
-        self.api.call("sendMessage", chat_id=int(self.binding.room), text=body,
-                      link_preview_options={"is_disabled": True})
+        for attempt in range(RESENDS + 1):
+            try:
+                self.api.call("sendMessage", chat_id=int(self.binding.room),
+                              text=body, link_preview_options={"is_disabled": True})
+                return
+            except RateLimited as error:
+                pause = error.retry_after or 1
+                if attempt == RESENDS or pause > MAX_WAIT:
+                    raise
+                print(f"{error} Sending again in {pause:g}s.",
+                      file=sys.stderr, flush=True)
+                time.sleep(pause)
 
 
 def verified(api: BotAPI) -> dict:

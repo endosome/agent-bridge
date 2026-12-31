@@ -46,6 +46,10 @@ class TransientError(BridgeError):
         self.retry_after = retry_after
 
 
+class RateLimited(TransientError):
+    """The provider refused the request outright, so repeating it is safe."""
+
+
 @dataclass(frozen=True)
 class Message:
     room: str
