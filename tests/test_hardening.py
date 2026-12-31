@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 
 from chat import cli, tailcat, telegram
 from chat.api import BotAPI
-from chat.core import Binding, ChatError, Session, TransientError
+from chat.core import Binding, ChatError, Message, Session, TransientError
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = 1_800_000_000
@@ -317,6 +317,73 @@ class DeadListenerTests(unittest.TestCase):
                 patch("threading.Thread"), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.run(channel, interrupt=True), 0)
         self.assertEqual(signal.getsignal(signal.SIGUSR1), before)
+
+
+# run() quits while the listener is inside a write that nobody is draining.
+MID_PRINT = """
+import sys, time; sys.path.insert(0, ".")
+from chat import cli
+from chat.core import Binding, Message
+class Flood:
+    binding = Binding("r", "p")
+    def receive(self):
+        time.sleep(0.5)          # until input() is waiting
+        while True:
+            yield Message("r", "p", "x" * 1000)
+    def send(self, text):
+        pass
+sys.exit(cli.run(Flood(), notes=sys.stderr))
+"""
+
+
+class QuitWhilePrintingTests(unittest.TestCase):
+    def test_a_line_being_written_does_not_abort_the_exit(self):
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-c", MID_PRINT], cwd=ROOT,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(process.kill)
+        time.sleep(1.5)                  # the pipe is full by now
+        process.stdin.write(b"/quit\n")
+        process.stdin.flush()
+        time.sleep(1)                    # let it reach shutdown before reading
+        _, errors = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 0, errors.decode())
+
+
+class ExitPrintTests(unittest.TestCase):
+    """The two branches the subprocess test above reaches, checked in process."""
+
+    def test_no_line_is_started_once_the_exit_has_begun(self):
+        channel = Mock(binding=Binding("r", "p"))
+        channel.receive.return_value = [Message("r", "p", "too late")]
+        finished, out = threading.Event(), io.StringIO()
+        finished.set()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            cli.listen(channel, threading.Event(), finished=finished)
+        self.assertEqual(out.getvalue(), "")
+
+    def test_a_reader_that_has_stopped_cannot_hold_the_exit(self):
+        stuck, writing = threading.Event(), threading.Event()
+        self.addCleanup(stuck.set)
+
+        def write(text):
+            writing.set()
+            stuck.wait(30)
+
+        def receive():
+            yield Message("r", "p", "never read")
+
+        def typed():
+            writing.wait(10)
+            return "/quit"
+
+        channel = Mock(binding=Binding("r", "p"), receive=receive)
+        began = time.monotonic()
+        with patch.object(cli, "PRINT_GRACE", 0.05), \
+                patch("builtins.input", typed), \
+                patch.object(sys, "stdout", Mock(write=write)):
+            self.assertEqual(cli.run(channel, notes=io.StringIO()), 0)
+        self.assertLess(time.monotonic() - began, 5)
 
 
 class TextTests(unittest.TestCase):

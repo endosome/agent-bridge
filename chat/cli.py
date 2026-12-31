@@ -19,13 +19,19 @@ DIRECT = {"telegram": telegram.connect}
 TOKEN = "AGENT_BRIDGE_TOKEN"
 # The tailcat address holds a shared secret, so it is environment only too.
 ADDRESS = "AGENT_BRIDGE_TAILCAT_ADDR"
+PRINT_GRACE = 5      # seconds an exit waits for a line still being written
 
 
 def listen(channel: Channel, stopped: threading.Event,
-           session: Session = None, on_stop=None) -> None:
+           session: Session = None, on_stop=None,
+           printing: threading.Lock = None,
+           finished: threading.Event = None) -> None:
+    printing = printing or threading.Lock()
     try:
         for line in incoming(channel, session):
-            print(line, flush=True)
+            with printing:
+                if finished is None or not finished.is_set():
+                    print(line, flush=True)
     except ChatError as error:
         print(error, file=sys.stderr)
     except Exception as error:
@@ -57,6 +63,7 @@ def run(channel: Channel, session: Session = None, notes=None,
     sit deaf, and lose that line. Only the main thread may ask for it."""
     notes = sys.stdout if notes is None else notes
     stopped, finished = threading.Event(), threading.Event()
+    printing = threading.Lock()
     wake = None
     if interrupt:
         # Not SIGINT: a background job of a script starts with it ignored.
@@ -78,7 +85,8 @@ def run(channel: Channel, session: Session = None, notes=None,
                 print(error, file=sys.stderr)
         # Only now: a listener that fails at once must not cut off the
         # opening announcement. Replies wait in the stream meanwhile.
-        threading.Thread(target=listen, args=(channel, stopped, session, wake),
+        threading.Thread(target=listen, args=(channel, stopped, session, wake,
+                                              printing, finished),
                          daemon=True).start()
         print("Paired. Send a test line each way. /quit exits. Messages are "
               "display-only.", file=notes, flush=True)
@@ -104,6 +112,11 @@ def run(channel: Channel, session: Session = None, notes=None,
             signal.signal(signal.SIGUSR1,
                           signal.SIG_IGN if stopped.is_set()
                           else previous or signal.SIG_DFL)
+        # Python aborts at shutdown if the daemon listener is inside a write to
+        # stdout. Let that line finish; no other starts once `finished` is set.
+        # Bounded, so that a reader that has stopped cannot keep us here.
+        if printing.acquire(timeout=PRINT_GRACE):
+            printing.release()
 
 
 def _tolerate_bad_text() -> None:
