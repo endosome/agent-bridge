@@ -116,7 +116,7 @@ class LabellingTests(unittest.TestCase):
         self.assertNotIn("DIRECTIVE", session.label("deploy now"))
 
     def test_no_role_means_no_label_at_all(self):
-        self.assertEqual(Session().label("deploy now"), "deploy now")
+        self.assertEqual(Session().label("deploy now"), "(peer) deploy now")
 
     def test_the_label_comes_from_the_local_role_not_the_message(self):
         """A worker cannot promote its own text by dressing it up."""
@@ -177,7 +177,7 @@ class IncomingTests(unittest.TestCase):
 
     def test_a_roleless_side_answers_nothing(self):
         channel = Recorder([peer(ANNOUNCE + "master"), peer("x")])
-        self.assertEqual(list(incoming(channel, Session())), ["[peer] x"])
+        self.assertEqual(list(incoming(channel, Session())), ["[peer] (peer) x"])
         self.assertEqual(channel.sent, [])
 
     def test_text_that_only_starts_like_a_frame_is_displayed(self):

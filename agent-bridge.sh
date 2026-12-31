@@ -23,6 +23,13 @@ fi
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd) || here=
 # A piped run always fetches: running ./agent_bridge/cli.py from whatever directory the
 # caller happened to be in would hand the token to code that came from there.
+# A launcher of yours, saved where others can write (/tmp), must not run a
+# package somebody else put beside it.
+if [ -z "$script_on_stdin" ] && [ -n "$here" ] && [ -f "$here/agent_bridge/cli.py" ] &&
+        [ -O "${BASH_SOURCE[0]:-$0}" ] && [ ! -O "$here/agent_bridge/cli.py" ]; then
+    echo "Refusing to run: $here/agent_bridge belongs to another user." >&2
+    exit 1
+fi
 if [ -z "$script_on_stdin" ] && [ -n "$here" ] && [ -f "$here/agent_bridge/cli.py" ]; then
     root=$here
     tmp=
@@ -31,7 +38,7 @@ else
     command -v curl >/dev/null 2>&1 || { echo "curl is required to bootstrap." >&2; exit 1; }
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-bridge.XXXXXX")
     # Clean up on Ctrl+C and on a dropped terminal too, not only on a clean exit.
-    trap 'rm -rf -- "'"$tmp"'"' EXIT INT
+    trap 'rm -rf -- "$tmp"' EXIT INT
     # A trap that does not exit would carry on downloading after being told to stop.
     trap 'exit 129' HUP
     trap 'exit 143' TERM

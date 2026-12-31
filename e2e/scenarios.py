@@ -103,13 +103,13 @@ class Shared:
 
     def test_lines_over_the_send_limit_wait_and_all_arrive(self):
         b = self.side("b", "worker")
-        self.env["AGENT_BRIDGE_SEND_LIMIT"] = "3"
+        self.env["AGENT_BRIDGE_SEND_LIMIT"] = "4"
         a = self.side("a", "master")
         a.write("\n".join(f"limited {n}" for n in range(5)))
-        a.expect("Sending is limited to 3 lines a minute", "err")
-        b.expect("limited 2")
+        a.expect("Sending is limited to 4 lines a minute", "err")
+        b.expect("limited 0")
         time.sleep(3)
-        self.assertNotIn("limited 3", b.out)
+        self.assertNotIn("limited 4", b.out)
         b.expect("limited 4", seconds=90)
         got = [line[-1] for line in b.lines() if "limited " in line]
         self.assertEqual(got, list("01234"))

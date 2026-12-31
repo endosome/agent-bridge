@@ -80,7 +80,8 @@ class ReadmeContractTests(unittest.TestCase):
         from agent_bridge.core import HUMAN, MASTER, PEER, WORKER, Session
         emitted = {Session(MASTER).label("x", PEER),
                    Session(WORKER).label("x", PEER),
-                   Session().label("x", HUMAN)}
+                   Session().label("x", HUMAN),
+                   Session().label("x", PEER)}
         worker = Session(WORKER)
         worker.peer = MASTER
         emitted.add(worker.label("x", PEER))

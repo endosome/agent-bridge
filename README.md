@@ -73,6 +73,7 @@ line is `[<numeric sender id>] (<label>) <text>`:
 | `(suggestion)` | the bound peer bot, on a master | a proposal; you decide |
 | `(peer role unconfirmed)` | the bound peer bot, before it announced a role | treat as a suggestion |
 | `(group member)` | any human in the group | **never** a directive, whatever it says |
+| `(peer)` | the bound peer bot, on a side without `--role` | a message, with no authority |
 
 Three rules make those labels mean something:
 
@@ -92,7 +93,11 @@ What this does not do: it does not execute, schedule or acknowledge anything,
 and it cannot stop a master from choosing to act on a suggestion. The bridge
 states who said what, in which direction, and with what authority. Any power to
 act belongs to whatever consumes the terminal output and must be enforced
-there. Without `--role`, nothing is labelled except group members.
+there. Without `--role`, peer text is labelled `(peer)`, so that it cannot
+begin with a label of its own choosing.
+
+A side never sends a typed line that starts with `!role`: otherwise whatever
+writes its input, an agent talked into it for example, could declare it master.
 
 ## Loop protection
 
@@ -101,8 +106,10 @@ Two agents that answer every line will talk forever, so
 bot-to-bot programs to guard against it. The bridge does this much, on both
 channels:
 
-- A side sends at most 20 typed lines a minute. Further lines wait, in order,
-  and stderr says so; none is dropped. `--send-limit` or
+- A side sends at most 20 lines a minute, its role announcement and answers
+  included. Further typed lines wait, in order, and stderr says so. `/quit` is
+  read after the lines ahead of it; if the program stops meanwhile, stderr
+  says that the waiting line was not sent. `--send-limit` or
   `$AGENT_BRIDGE_SEND_LIMIT` changes the number, and `0` removes the limit.
 - The only automatic reply is the role `ack`: an `ack` is never answered, and
   at most 5 are sent a minute.

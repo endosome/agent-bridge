@@ -1,5 +1,6 @@
 """Interactive channel selection and terminal lifecycle."""
 import argparse
+import atexit
 import os
 import signal
 import sys
@@ -9,7 +10,7 @@ from getpass import GetPassWarning
 
 from . import tailcat, telegram
 from .core import (ROLES, SENDS_PER_MINUTE, Channel, BridgeError, RateLimit,
-                   Session, incoming, safe)
+                   Session, incoming, is_protocol_like, safe)
 
 # Guided, prompts for what is missing; and direct, prompting for nothing.
 CHANNELS = {"telegram": telegram.setup}
@@ -46,6 +47,17 @@ def listen(channel: Channel, stopped: threading.Event,
             on_stop()
 
 
+def _abandon(status: int) -> None:
+    """Leave while the listener is stuck writing to a reader that has stopped:
+    a normal shutdown would abort on its lock, or never finish. Cleanup still
+    runs, so no tailcat is left behind."""
+    atexit._run_exitfuncs()
+    try:
+        sys.stderr.flush()
+    finally:
+        os._exit(status)
+
+
 class _ListenerStopped(Exception):
     pass
 
@@ -77,8 +89,12 @@ def run(channel: Channel, session: Session = None, notes=None,
                 signal.pthread_kill(main_thread, signal.SIGUSR1)
                 finished.wait(0.5)
 
+    status, held = 1, None
     try:
         if session is not None:
+            session.sends = limit
+            if limit is not None:
+                limit.record()          # the announcement
             print(session.summary(), file=notes, flush=True)
             try:
                 channel.send(session.announcement())
@@ -96,22 +112,35 @@ def run(channel: Channel, session: Session = None, notes=None,
             if stopped.is_set():
                 break
             if line == "/quit":
-                return 0
-            if line.strip():
+                status = 0
+                return status
+            if is_protocol_like(line):
+                # Or whatever writes our input could declare us the master.
+                print("Lines starting with !role belong to the role protocol. "
+                      "The line was not sent.", file=sys.stderr, flush=True)
+            elif line.strip():
                 if limit is not None:
                     if limit.delay():
                         print(f"Sending is limited to {limit.count} lines a minute, "
                               "so that two agents cannot flood each other. Waiting.",
                               file=sys.stderr, flush=True)
+                    held = line
                     limit.wait()
+                    held = None
                 try:
                     channel.send(line)
                 except BridgeError as error:
                     print(error, file=sys.stderr)
-        return 1
+        return status
     except _ListenerStopped:
-        return 1
+        return status
+    except (EOFError, KeyboardInterrupt):
+        status = 0
+        raise
     finally:
+        if held is not None:
+            print(f"Not sent: {safe(held)[:200]} (nor any input after it).",
+                  file=sys.stderr, flush=True)
         finished.set()
         if interrupt:
             # After a wake-up one more signal may be on its way, and the
@@ -124,6 +153,8 @@ def run(channel: Channel, session: Session = None, notes=None,
         # Bounded, so that a reader that has stopped cannot keep us here.
         if printing.acquire(timeout=PRINT_GRACE):
             printing.release()
+        else:
+            _abandon(status)
 
 
 def _tolerate_bad_text() -> None:

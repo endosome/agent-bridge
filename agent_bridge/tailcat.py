@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Iterator, Optional
 
-from .core import PEER, Binding, BridgeError, Message
+from .core import PEER, Binding, BridgeError, Message, safe
 
 ROOM = "tailcat"
 SENDER = "peer"      # there is only one possible peer
@@ -173,6 +173,12 @@ def key_name() -> str:
     return name
 
 
+def _environment() -> dict:
+    """tailcat needs neither of the bridge's secrets."""
+    secret = ("AGENT_BRIDGE_TOKEN", "AGENT_BRIDGE_TAILCAT_ADDR")
+    return {k: v for k, v in os.environ.items() if k not in secret}
+
+
 def _start(target, *args) -> None:
     threading.Thread(target=target, args=args, daemon=True).start()
 
@@ -209,9 +215,16 @@ def listen(peer_key: str) -> Tailcat:
         raise BridgeError("Cannot create the local socket. Set a shorter TMPDIR.") from None
     server.listen()
     log = tempfile.TemporaryFile(dir=private)
-    process = subprocess.Popen(
-        [program, "serve", f"--key={name}", f"--allow={peer_key}", path],
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log)
+    try:
+        process = subprocess.Popen(
+            [program, "serve", f"--key={name}", f"--allow={peer_key}", path],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+            env=_environment())
+    except OSError:
+        log.close()
+        server.close()
+        shutil.rmtree(private, ignore_errors=True)
+        raise BridgeError("Cannot run tailcat. Check the binary.") from None
     channel = Tailcat()
 
     def cleanup():
@@ -261,10 +274,17 @@ def connect(address: str) -> Tailcat:
         while not channel.closed.is_set():
             ours, theirs = socket.socketpair()
             with tempfile.TemporaryFile() as log:
-                process = subprocess.Popen(
-                    [program, f"--key={name}", address],
-                    stdin=theirs, stdout=theirs, stderr=log)
-                theirs.close()
+                try:
+                    process = subprocess.Popen(
+                        [program, f"--key={name}", address],
+                        stdin=theirs, stdout=theirs, stderr=log,
+                        env=_environment())
+                except OSError:
+                    ours.close()
+                    channel.fail("Cannot run tailcat. Check the binary.")
+                    return
+                finally:
+                    theirs.close()
                 running[:] = [process]
                 _start(_reap, process, ours)
                 was = time.monotonic()
@@ -318,4 +338,4 @@ def _last_line(log) -> str:
     if not lines:
         return "no message"
     # tailcat prints the address, which holds a secret, among its status lines.
-    return re.sub(r"\btc[A-Za-z0-9_-]{20,}", "<address>", lines[-1])[:200]
+    return safe(re.sub(r"tc[A-Za-z0-9_-]{20,}", "<address>", lines[-1])[:200])
