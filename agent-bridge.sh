@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Works both from a checkout and as `curl -fsSL .../chat.sh | bash`.
+# Works both from a checkout and as `curl -fsSL .../agent-bridge.sh | bash`.
 set -eu
 
 # Pin the package to the same commit the launcher came from:
-#   curl -fsSL .../<sha>/chat.sh | AGENT_BRIDGE_REF=<sha> bash
+#   curl -fsSL .../<sha>/agent-bridge.sh | AGENT_BRIDGE_REF=<sha> bash
 BASE=${AGENT_BRIDGE_BASE:-https://raw.githubusercontent.com/endosome/agent-bridge}
 REF=${AGENT_BRIDGE_REF:-main}
 RAW=${AGENT_BRIDGE_RAW:-$BASE/$REF}
@@ -21,9 +21,9 @@ else
 fi
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd) || here=
-# A piped run always fetches: running ./chat/cli.py from whatever directory the
+# A piped run always fetches: running ./agent_bridge/cli.py from whatever directory the
 # caller happened to be in would hand the token to code that came from there.
-if [ -z "$script_on_stdin" ] && [ -n "$here" ] && [ -f "$here/chat/cli.py" ]; then
+if [ -z "$script_on_stdin" ] && [ -n "$here" ] && [ -f "$here/agent_bridge/cli.py" ]; then
     root=$here
     tmp=
 else
@@ -36,10 +36,10 @@ else
     trap 'exit 129' HUP
     trap 'exit 143' TERM
     root=$tmp
-    mkdir -p -- "$root/chat"
+    mkdir -p -- "$root/agent_bridge"
     for module in $MODULES; do
-        curl -fsSL -o "$root/chat/$module" "$RAW/chat/$module" ||
-            { echo "Download failed: chat/$module" >&2; exit 1; }
+        curl -fsSL -o "$root/agent_bridge/$module" "$RAW/agent_bridge/$module" ||
+            { echo "Download failed: agent_bridge/$module" >&2; exit 1; }
     done
 fi
 
@@ -61,13 +61,13 @@ else
     cat >&2 <<'NOTE'
 Note: piping this script into bash leaves no stdin for messages. To send any,
 either run it from a file descriptor:
-    bash <(curl -fsSL URL/chat.sh) --role worker --peer-id 42 < your-input
+    bash <(curl -fsSL URL/agent-bridge.sh) --role worker --peer-id 42 < your-input
 or download it first:
-    curl -fsSL URL/chat.sh -o chat.sh && bash chat.sh --role worker --peer-id 42
+    curl -fsSL URL/agent-bridge.sh -o agent-bridge.sh && bash agent-bridge.sh --role worker --peer-id 42
 NOTE
     exec 3</dev/null
 fi
 
 status=0
-python3 -I -B -c 'import sys; sys.path.insert(0, "."); from chat.cli import main; sys.exit(main())' "$@" <&3 || status=$?
+python3 -I -B -c 'import sys; sys.path.insert(0, "."); from agent_bridge.cli import main; sys.exit(main())' "$@" <&3 || status=$?
 exit "$status"

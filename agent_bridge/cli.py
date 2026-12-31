@@ -8,7 +8,7 @@ import warnings
 from getpass import GetPassWarning
 
 from . import tailcat, telegram
-from .core import ROLES, Channel, ChatError, Session, incoming, safe
+from .core import ROLES, Channel, BridgeError, Session, incoming, safe
 
 # Guided, prompts for what is missing; and direct, prompting for nothing.
 CHANNELS = {"telegram": telegram.setup}
@@ -32,7 +32,7 @@ def listen(channel: Channel, stopped: threading.Event,
             with printing:
                 if finished is None or not finished.is_set():
                     print(line, flush=True)
-    except ChatError as error:
+    except BridgeError as error:
         print(error, file=sys.stderr)
     except Exception as error:
         # The type only: a message could carry the token-bearing URL.
@@ -81,7 +81,7 @@ def run(channel: Channel, session: Session = None, notes=None,
             print(session.summary(), file=notes, flush=True)
             try:
                 channel.send(session.announcement())
-            except ChatError as error:
+            except BridgeError as error:
                 print(error, file=sys.stderr)
         # Only now: a listener that fails at once must not cut off the
         # opening announcement. Replies wait in the stream meanwhile.
@@ -99,7 +99,7 @@ def run(channel: Channel, session: Session = None, notes=None,
             if line.strip():
                 try:
                     channel.send(line)
-                except ChatError as error:
+                except BridgeError as error:
                     print(error, file=sys.stderr)
         return 1
     except _ListenerStopped:
@@ -134,8 +134,8 @@ def _tolerate_bad_text() -> None:
 def main() -> int:
     _tolerate_bad_text()
     # python3 -c leaves argv[0] as "-c", so the launcher names itself instead.
-    prog = safe(os.environ.get("AGENT_BRIDGE_PROG") or "chat.sh")[:32]
-    parser = argparse.ArgumentParser(prog=prog, description="Guided peer chat")
+    prog = safe(os.environ.get("AGENT_BRIDGE_PROG") or "agent-bridge.sh")[:32]
+    parser = argparse.ArgumentParser(prog=prog, description="Guided agent-bridge between two peers")
     parser.add_argument("--channel", choices=sorted([*CHANNELS, "tailcat"]),
                         default="telegram")
     side = parser.add_mutually_exclusive_group()
@@ -194,7 +194,7 @@ def main() -> int:
                    interrupt=True)
     except (KeyboardInterrupt, EOFError):
         return 0
-    except ChatError as error:
+    except BridgeError as error:
         print(error, file=sys.stderr)
     except Exception as error:
         print(f"Unexpected failure ({type(error).__name__}). This may be a bug.",

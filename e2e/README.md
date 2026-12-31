@@ -1,6 +1,6 @@
 # End-to-end tests
 
-Real processes, started through `chat.sh`. `check.sh` does not run these.
+Real processes, started through `agent-bridge.sh`. `check.sh` does not run these.
 
     bash e2e/run.sh                  # level 1: offline
     bash e2e/run.sh level1 restart   # only scenarios whose name contains "restart"

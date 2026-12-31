@@ -5,8 +5,8 @@ import io
 import unittest
 from unittest.mock import patch
 
-from chat import cli
-from chat.core import (ACK, ANNOUNCE, MASTER, ROLES, WORKER, Binding, ChatError,
+from agent_bridge import cli
+from agent_bridge.core import (ACK, ANNOUNCE, MASTER, ROLES, WORKER, Binding, BridgeError,
                        Message, Session, incoming)
 
 
@@ -36,7 +36,7 @@ class RoleValidationTests(unittest.TestCase):
     def test_an_unknown_role_is_refused(self):
         for role in ("boss", "MASTER", "", "admin", "worker "):
             with self.subTest(role=role):
-                with self.assertRaisesRegex(ChatError, "Unknown role"):
+                with self.assertRaisesRegex(BridgeError, "Unknown role"):
                     Session(role)
 
     def test_no_role_is_allowed_and_says_so(self):
@@ -215,7 +215,7 @@ class IncomingTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_run_announces_the_role_before_the_prompt(self, _thread):
         channel = Recorder()
         with patch("builtins.input", side_effect=["/quit"]):
@@ -223,7 +223,7 @@ class CliTests(unittest.TestCase):
                 cli.run(channel, Session(MASTER))
         self.assertEqual(channel.sent, [ANNOUNCE + "master"])
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_run_without_a_role_says_it_has_none(self, _thread):
         channel = Recorder()
         with patch("builtins.input", side_effect=["/quit"]):
@@ -231,11 +231,11 @@ class CliTests(unittest.TestCase):
                 cli.run(channel, Session())
         self.assertEqual(channel.sent, [ANNOUNCE + "none"])
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_a_failed_announcement_does_not_stop_the_session(self, _thread):
         class Deaf(Recorder):
             def send(self, text):
-                raise ChatError("sendMessage failed.")
+                raise BridgeError("sendMessage failed.")
 
         with patch("builtins.input", side_effect=["/quit"]):
             with patch("sys.stdout"), patch("sys.stderr"):
@@ -249,4 +249,4 @@ class CliTests(unittest.TestCase):
         self.assertIn(("[peer] (DIRECTIVE) go",), printed)
 
     def test_the_role_flag_is_optional_and_validated(self):
-        self.assertIn("--role", open("chat/cli.py").read())
+        self.assertIn("--role", open("agent_bridge/cli.py").read())

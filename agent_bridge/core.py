@@ -18,11 +18,11 @@ PEER = "peer"      # the one bot this side is bound to
 HUMAN = "human"    # any human member of the room
 
 
-class ChatError(Exception):
+class BridgeError(Exception):
     """A message safe to display without leaking credentials."""
 
 
-class TransientError(ChatError):
+class TransientError(BridgeError):
     """A failure that may well not happen again, so polling can retry it."""
 
     def __init__(self, text: str, retry_after: float = 0):
@@ -61,7 +61,7 @@ class Channel(Protocol):
         ...
 
     def send(self, text: str) -> None:
-        """Send to the bound destination or raise ChatError."""
+        """Send to the bound destination or raise BridgeError."""
         ...
 
 
@@ -77,7 +77,7 @@ class Session:
 
     def __init__(self, role: Optional[str] = None):
         if role is not None and role not in ROLES:
-            raise ChatError(f"Unknown role. Use one of: {', '.join(ROLES)}.")
+            raise BridgeError(f"Unknown role. Use one of: {', '.join(ROLES)}.")
         self.role = role
         self.peer: Optional[str] = None
         self.reply_due = False
@@ -157,7 +157,7 @@ def incoming(channel: Channel, session: Optional[Session] = None) -> Iterator[st
                 session.reply_due = False
                 try:
                     channel.send(session.announcement(ack=True))
-                except ChatError as error:
+                except BridgeError as error:
                     # The peer announces again when it returns; keep listening.
                     print(error, file=sys.stderr)
             continue

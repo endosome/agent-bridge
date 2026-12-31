@@ -1,6 +1,6 @@
-# Channel Chat
+# agent-bridge
 
-A two-person, terminal-based bot chat. Each developer runs one copy. It runs over
+A two-person, terminal-based bot bridge. Each developer runs one copy. It runs over
 Telegram (the default) or, for two agents with no chat service, over
 [tailcat](#tailcat-channel-two-agents-no-telegram). Messages are displayed locally. There is no
 shell execution and no Claude session integration. An optional master/worker
@@ -11,26 +11,26 @@ mode labels incoming text; it still executes nothing.
 On Linux or macOS with Bash, curl and Python 3.8+, either clone the repository
 and run it from the checkout:
 
-    bash chat.sh
+    bash agent-bridge.sh
 
-or run the launcher straight from the published copy, which downloads the chat
+or run the launcher straight from the published copy, which downloads the Python
 package into a temporary directory and removes it again on exit:
 
-    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/chat.sh | bash
+    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh | bash
 
 Pin both halves to one commit by passing the same revision twice, because the
 URL pins only the launcher:
 
-    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/<sha>/chat.sh |
+    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/<sha>/agent-bridge.sh |
         AGENT_BRIDGE_REF=<sha> bash
 
 The wizard is interactive and needs a terminal. To run with stdin piped and no
 terminal at all, supply every value up front: see "Running without a terminal".
 
-No package installation or server is required. Keep the chat directory beside
-the scripts. The old invocation also works:
+No package installation or server is required. Keep the `agent_bridge` directory beside
+the scripts. `telegram-bridge.sh` is a shorthand that always picks Telegram:
 
-    bash telegram-chat.sh "Infrastructure Agents" RemoteBot
+    bash telegram-bridge.sh "Infrastructure Agents" RemoteBot
 
 1. Each developer creates a separate dedicated bot using /newbot in
    https://t.me/BotFather and enables Bot-to-Bot Communication Mode for it there.
@@ -62,7 +62,7 @@ Run the same revision on both sides. Nothing is printed when the peer's role is
 learned: a worker sees it in the label, and text arriving before that reads
 `(peer role unconfirmed)`.
 
-    bash chat.sh --role master "Infrastructure Agents" RemoteBot
+    bash agent-bridge.sh --role master "Infrastructure Agents" RemoteBot
 
 The asymmetry is in how text is *read*, not how it is sent. Every displayed
 line is `[<numeric sender id>] (<label>) <text>`:
@@ -101,13 +101,13 @@ Supply the token and the peer bot's numeric id instead, and the session prompts
 for nothing and reads lines from stdin:
 
     export AGENT_BRIDGE_TOKEN=...          # from BotFather; never a flag
-    bash chat.sh --role worker --peer-id 42
+    bash agent-bridge.sh --role worker --peer-id 42
 
 Only those two are required. The group id and the peer's username are read from
 the first message that bot addresses to this one, and both are then printed so
 you can pin them. Pass them to skip the wait:
 
-    bash chat.sh --role master \
+    bash agent-bridge.sh --role master \
         --room-id -1001234567890 \
         --peer-id 42 \
         --peer RemoteBot
@@ -151,7 +151,7 @@ before it starts is lost: send orders once it is running.
 is never used to find a group; when one is given and the room is being derived,
 a peer message from a differently titled group is refused rather than adopted.
 `$AGENT_BRIDGE_PROG` sets the name a launcher reports in its own usage and
-errors; `telegram-chat.sh` uses it so both scripts name themselves.
+errors; `telegram-bridge.sh` uses it so both scripts name themselves.
 `$AGENT_BRIDGE_BASE` and `$AGENT_BRIDGE_REF` choose where the package is
 fetched from and at which revision, and `$AGENT_BRIDGE_RAW` overrides the two
 together.
@@ -169,22 +169,22 @@ from stdin, so there is no input stream left. The script detects this, says so
 on stderr and runs with no input, which means it connects and exits at once.
 Use a form that leaves stdin free:
 
-    bash <(curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/chat.sh) --role worker --peer-id 42 < input
-    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/chat.sh -o chat.sh && bash chat.sh --role worker --peer-id 42
+    bash <(curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh) --role worker --peer-id 42 < input
+    curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh -o agent-bridge.sh && bash agent-bridge.sh --role worker --peer-id 42
 
 For the same reason a piped run always fetches the package rather than
-importing a `chat/` directory from the current directory: the token is in its
+importing a `agent_bridge/` directory from the current directory: the token is in its
 environment, and nobody vouched for whatever is sitting in that directory. Run
 it from a checkout if you mean to use a checkout. Set `AGENT_BRIDGE_STDIN=ok`
 to assert that fd 0 really is input when the script was read from stdin anyway,
-as with `bash -c "$(curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/chat.sh)"`; it does not re-enable that import.
+as with `bash -c "$(curl -fsSL https://raw.githubusercontent.com/endosome/agent-bridge/main/agent-bridge.sh)"`; it does not re-enable that import.
 
-End of input exits, so `echo hi | bash chat.sh ...` sends one line and quits
+End of input exits, so `echo hi | bash agent-bridge.sh ...` sends one line and quits
 before any reply can arrive. For a session that outlives the shell that started
 it, give it a fifo opened read-write, which never reports end of input:
 
     mkfifo outbox
-    setsid bash chat.sh --role worker --peer-id 42 \
+    setsid bash agent-bridge.sh --role worker --peer-id 42 \
         0<>outbox >inbox 2>log &
 
     echo "hello" > outbox         # from any shell, now or an hour from now
@@ -256,11 +256,11 @@ Exchange those two values over a channel you trust: the address goes to the
 connecting side and the `nodekey:` to the listening side. Then:
 
     # listening side
-    bash chat.sh --channel tailcat --listen --peer-key nodekey:... --role master
+    bash agent-bridge.sh --channel tailcat --listen --peer-key nodekey:... --role master
 
     # connecting side
     export AGENT_BRIDGE_TAILCAT_ADDR=tc...   # never a flag
-    bash chat.sh --channel tailcat --connect --role worker
+    bash agent-bridge.sh --channel tailcat --connect --role worker
 
 `$AGENT_BRIDGE_TAILCAT_PEER_KEY` can replace `--peer-key`, and
 `$AGENT_BRIDGE_TAILCAT_KEY` names a saved key other than `agent-bridge`. Input
@@ -280,7 +280,7 @@ works as in "Feeding it messages", and received lines read
 - **Limits:** one line of at most 4096 characters per message, nothing queued
   while a side is down. Traffic may pass through Tailscale's public relays,
   which carry no uptime promise.
-- **Stopping:** use `/quit`. Signalling only the `chat.sh` process leaves the
+- **Stopping:** use `/quit`. Signalling only the `agent-bridge.sh` process leaves the
   program and `tailcat` running; signal the whole process group (`kill --
   -<pid>` after `setsid`). After `kill -9`, stop any leftover `tailcat serve`
   before starting the listener again.
@@ -319,7 +319,7 @@ real two-process test, worth doing after a `tailcat` upgrade:
 
     AGENT_BRIDGE_LIVE_TAILCAT=1 bash check.sh
 
-End-to-end tests start real processes through `chat.sh`; see
+End-to-end tests start real processes through `agent-bridge.sh`; see
 [e2e/README.md](e2e/README.md). The first level is offline and needs Docker for
 its Telegram half. The others use the real services:
 
@@ -334,15 +334,15 @@ The original wizard is now split into typed modules. Keep provider-specific
 imports and setup in adapters. The core receives opaque string IDs and display
 text.
 
-To add a chat-service channel, implement chat.core.Channel and a setup(room, peer) factory
+To add a chat-service channel, implement agent_bridge.core.Channel and a setup(room, peer) factory
 that prompts for missing values and returns a bound channel. Register the
-factory in chat/cli.py under CHANNELS. Run bash chat.sh --channel NAME.
+factory in agent_bridge/cli.py under CHANNELS. Run bash agent-bridge.sh --channel NAME.
 The adapter must validate provider identities, restrict outgoing destinations,
-and safely support simultaneous send and receive. Raise ChatError with
+and safely support simultaneous send and receive. Raise BridgeError with
 credential-free text. An adapter must never execute a received message or
 treat its text as a role claim: authority is carried by the label the core
 applies from the local role and the provider-verified sender, never by the
-message. Classify every sender as chat.core.PEER or chat.core.HUMAN.
+message. Classify every sender as agent_bridge.core.PEER or agent_bridge.core.HUMAN.
 Use tests/test_core.py as a fake transport example and add provider tests
 for setup, addressing, authorization failures and redacted errors.
 

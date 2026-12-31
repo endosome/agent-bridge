@@ -9,7 +9,7 @@ from itertools import chain
 from typing import Iterator, Optional, Tuple
 
 from .api import BotAPI
-from .core import (HUMAN, PEER, Binding, ChatError, Message, TransientError,
+from .core import (HUMAN, PEER, Binding, BridgeError, Message, TransientError,
                    safe)
 
 
@@ -89,9 +89,9 @@ def pair(stream: Iterator[dict], title: str, name: str) -> str:
             continue
         print(f"Check your pairing message in {safe(title)} (ID {room['id']}).")
         if input("Type the displayed group ID to confirm: ").strip() != str(room["id"]):
-            raise ChatError("Pairing cancelled.")
+            raise BridgeError("Pairing cancelled.")
         return str(room["id"])
-    raise ChatError("Pairing ended before confirmation.")
+    raise BridgeError("Pairing ended before confirmation.")
 
 
 @dataclass
@@ -108,7 +108,7 @@ class Telegram:
             sender = msg["from"]
             room, text = str(msg["chat"]["id"]), msg["text"]
             if "migrate_to_chat_id" in msg and room == self.binding.room:
-                raise ChatError(
+                raise BridgeError(
                     "The group became a supergroup and has a new id: "
                     f"{int(msg['migrate_to_chat_id'])}. Restart with "
                     "--room-id set to it, on both sides.")
@@ -130,7 +130,7 @@ class Telegram:
     def send(self, text: str) -> None:
         body = f"/msg@{self.peer} {text}"
         if len(body) > 4096:
-            raise ChatError("Message exceeds the Telegram limit including the address.")
+            raise BridgeError("Message exceeds the Telegram limit including the address.")
         self.api.call("sendMessage", chat_id=int(self.binding.room), text=body,
                       link_preview_options={"is_disabled": True})
 
@@ -139,7 +139,7 @@ def verified(api: BotAPI) -> dict:
     """Confirm the token and refuse a bot that a webhook is already draining."""
     me = api.call("getMe")
     if api.call("getWebhookInfo").get("url"):
-        raise ChatError("Webhook active. Use a dedicated bot. No webhook changed.")
+        raise BridgeError("Webhook active. Use a dedicated bot. No webhook changed.")
     return me
 
 
@@ -147,14 +147,14 @@ def checked_name(me: dict, peer: str) -> str:
     peer = peer.strip().lstrip("@")
     if (not re.fullmatch(r"[A-Za-z0-9_]{5,32}", peer)
             or peer.lower() == me["username"].lower()):
-        raise ChatError("Invalid or local bot username.")
+        raise BridgeError("Invalid or local bot username.")
     return peer
 
 
 def checked_id(me: dict, peer_id: str) -> str:
     peer_id = peer_id.strip()
     if not re.fullmatch(r"[1-9][0-9]{0,19}", peer_id) or peer_id == str(me["id"]):
-        raise ChatError("Invalid or local bot ID.")
+        raise BridgeError("Invalid or local bot ID.")
     return peer_id
 
 
@@ -184,11 +184,11 @@ def adopt(stream: Iterator[dict], peer_id: str, username: str,
         if room_id is not None and str(room.get("id")) != room_id:
             continue
         if title and room.get("title") != title:
-            raise ChatError(
+            raise BridgeError(
                 "The peer bot spoke in a group with a different title. "
                 "Check the title, or pass --room-id to pin the group.")
         return str(room["id"]), sender.get("username") or "", msg
-    raise ChatError("Stopped before the peer bot sent anything.")
+    raise BridgeError("Stopped before the peer bot sent anything.")
 
 
 def connect(room_id: Optional[str], peer: Optional[str], peer_id: str,
@@ -204,7 +204,7 @@ def connect(room_id: Optional[str], peer: Optional[str], peer_id: str,
     peer_id = checked_id(me, peer_id or "")
     room_id = (room_id or "").strip() or None
     if room_id is not None and not re.fullmatch(r"-?[1-9][0-9]{0,19}", room_id):
-        raise ChatError("Invalid group ID. Use the numeric chat id, e.g. -1001234567890.")
+        raise BridgeError("Invalid group ID. Use the numeric chat id, e.g. -1001234567890.")
     pinned = room_id is not None and bool(peer)
     stream = updates(api, margin=PINNED_SKEW if pinned else SKEW)
     if room_id is None or not peer:
@@ -234,7 +234,7 @@ def setup(title: Optional[str], peer: Optional[str],
     print("Keep tokens private. Group members can read all messages. Never send secrets.")
     title = title or input("Exact group title: ").strip()
     if not title:
-        raise ChatError("Group title required.")
+        raise BridgeError("Group title required.")
     api = BotAPI(token or getpass("Your bot token (hidden): ").strip())
     me = verified(api)
     name = me["username"]

@@ -14,9 +14,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
-from chat import cli, tailcat, telegram
-from chat.api import BotAPI
-from chat.core import Binding, ChatError, Message, Session, TransientError
+from agent_bridge import cli, tailcat, telegram
+from agent_bridge.api import BotAPI
+from agent_bridge.core import Binding, BridgeError, Message, Session, TransientError
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = 1_800_000_000
@@ -38,7 +38,7 @@ class Script:
     def call(self, method, **params):
         self.offsets.append(params.get("offset"))
         if not self.steps:
-            raise ChatError("script over")
+            raise BridgeError("script over")
         step = self.steps.pop(0)
         if isinstance(step, Exception):
             raise step
@@ -48,7 +48,7 @@ class Script:
 
 def drain(stream):
     kept = []
-    with contextlib.suppress(ChatError):
+    with contextlib.suppress(BridgeError):
         for item in stream:
             kept.append(item)
     return kept
@@ -78,8 +78,8 @@ class RetryTests(unittest.TestCase):
                          telegram.MAX_BACKOFF)
 
     def test_a_lasting_failure_ends_the_stream(self):
-        with self.assertRaisesRegex(ChatError, "401"):
-            next(telegram.updates(Script(ChatError("HTTP 401"))))
+        with self.assertRaisesRegex(BridgeError, "401"):
+            next(telegram.updates(Script(BridgeError("HTTP 401"))))
 
 
 class ClockTests(unittest.TestCase):
@@ -116,9 +116,9 @@ class ClockTests(unittest.TestCase):
 
 class ApiErrorTests(unittest.TestCase):
     def fail_with(self, failure):
-        with patch("chat.api.build_opener") as opener:
+        with patch("agent_bridge.api.build_opener") as opener:
             opener.return_value.open.side_effect = failure
-            with self.assertRaises(ChatError) as caught:
+            with self.assertRaises(BridgeError) as caught:
                 BotAPI("1:" + "a" * 30).call("getUpdates")
         return caught.exception
 
@@ -160,7 +160,7 @@ class MigrationTests(unittest.TestCase):
 
     def test_a_new_group_id_stops_loudly(self):
         notice = group(None, migrate_to_chat_id=-1009, sender_chat={"id": -10})
-        with self.assertRaisesRegex(ChatError, "new id: -1009"):
+        with self.assertRaisesRegex(BridgeError, "new id: -1009"):
             list(self.channel(notice).receive())
 
     def test_another_groups_migration_is_ignored(self):
@@ -184,7 +184,7 @@ class TailcatPressureTests(unittest.TestCase):
             try:
                 for _ in range(200):
                     side.send("x" * 4000)
-            except ChatError as error:
+            except BridgeError as error:
                 failures.append(error)
 
         threads = [threading.Thread(target=flood, args=(s,), daemon=True)
@@ -204,11 +204,11 @@ class TailcatPressureTests(unittest.TestCase):
         channel._sock = sock
         channel.connected.set()
         with patch.object(tailcat, "DRAIN", 0):
-            with self.assertRaisesRegex(ChatError, "not sent"):
+            with self.assertRaisesRegex(BridgeError, "not sent"):
                 channel.send("half")
         sock.shutdown.assert_called_once_with(socket.SHUT_WR)
         sock.shutdown.side_effect = OSError     # already gone: still just "no"
-        with self.assertRaisesRegex(ChatError, "not sent"):
+        with self.assertRaisesRegex(BridgeError, "not sent"):
             channel.send("again")
 
 
@@ -230,7 +230,7 @@ class ReceiverTests(unittest.TestCase):
         thread.join(5)
         channel.fail("end")
         kept = []
-        with patch.object(tailcat, "DRAIN", 0), self.assertRaises(ChatError):
+        with patch.object(tailcat, "DRAIN", 0), self.assertRaises(BridgeError):
             for message in channel.receive():
                 kept.append(message.text)
         self.assertEqual(kept, ["whole"])
@@ -266,13 +266,13 @@ class ReceiverTests(unittest.TestCase):
 CHILD = '''
 import sys, threading, time
 sys.path.insert(0, sys.argv[1])
-from chat import cli
-from chat.core import Binding, ChatError, Session
+from agent_bridge import cli
+from agent_bridge.core import Binding, BridgeError, Session
 class Failing:
     binding = Binding("r", "p")
     def receive(self):
         time.sleep(0.5)
-        raise ChatError("receive failed")
+        raise BridgeError("receive failed")
         yield
     def send(self, text):
         pass
@@ -300,7 +300,7 @@ class DeadListenerTests(unittest.TestCase):
         before = signal.getsignal(signal.SIGUSR1)
         self.addCleanup(signal.signal, signal.SIGUSR1, before)
         channel = Mock()
-        channel.receive.side_effect = ChatError("receive failed")
+        channel.receive.side_effect = BridgeError("receive failed")
         with patch("builtins.input", side_effect=lambda: time.sleep(10)), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
@@ -322,8 +322,8 @@ class DeadListenerTests(unittest.TestCase):
 # run() quits while the listener is inside a write that nobody is draining.
 MID_PRINT = """
 import sys, time; sys.path.insert(0, ".")
-from chat import cli
-from chat.core import Binding, Message
+from agent_bridge import cli
+from agent_bridge.core import Binding, Message
 class Flood:
     binding = Binding("r", "p")
     def receive(self):

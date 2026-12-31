@@ -15,8 +15,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from chat import cli, tailcat
-from chat.core import ChatError, Session, incoming
+from agent_bridge import cli, tailcat
+from agent_bridge.core import BridgeError, Session, incoming
 
 KEY = "nodekey:" + "ab" * 32
 ADDRESS = "tc" + "A" * 40
@@ -163,7 +163,7 @@ class ChannelTests(Base):
         theirs.sendall(b"x" * 20000)
         thread.join(5)
         self.assertEqual(result, [True])
-        with self.assertRaisesRegex(ChatError, "Not connected"):
+        with self.assertRaisesRegex(BridgeError, "Not connected"):
             channel.send("late")
 
     def test_closing_the_peer_ends_the_read(self):
@@ -186,7 +186,7 @@ class ChannelTests(Base):
     def test_an_unsendable_line_is_refused(self):
         channel = self.linked()[0]
         for text in ("a\nb", "x" * 4097):
-            with self.assertRaisesRegex(ChatError, "one line"):
+            with self.assertRaisesRegex(BridgeError, "one line"):
                 channel.send(text)
 
     def test_a_closed_channel_reads_nothing_more(self):
@@ -200,7 +200,7 @@ class ChannelTests(Base):
         channel = tailcat.Tailcat()
         self.addCleanup(channel.close)
         channel.fail("tailcat stopped: gone")
-        with self.assertRaisesRegex(ChatError, "gone"):
+        with self.assertRaisesRegex(BridgeError, "gone"):
             next(channel.receive())
 
     def test_a_failing_socket_reports_not_sent(self):
@@ -208,7 +208,7 @@ class ChannelTests(Base):
         self.addCleanup(channel.close)
         channel._sock = Mock(sendall=Mock(side_effect=OSError))
         channel.connected.set()
-        with self.assertRaisesRegex(ChatError, "not sent"):
+        with self.assertRaisesRegex(BridgeError, "not sent"):
             channel.send("hi")
 
 
@@ -216,36 +216,36 @@ class FailureTests(Base):
     def test_bad_inputs_start_nothing(self):
         with patch("subprocess.Popen") as popen:
             for key in (None, "", "none", KEY + "," + KEY, "nodekey:xyz"):
-                with self.assertRaisesRegex(ChatError, "peer key"):
+                with self.assertRaisesRegex(BridgeError, "peer key"):
                     tailcat.listen(key)
             for address in (None, "", "tc", "--help"):
-                with self.assertRaisesRegex(ChatError, "address"):
+                with self.assertRaisesRegex(BridgeError, "address"):
                     tailcat.connect(address)
             for name in ("new", "a/b", "-" * 65):
                 with patch.dict(os.environ, {"AGENT_BRIDGE_TAILCAT_KEY": name}):
-                    with self.assertRaisesRegex(ChatError, "key name"):
+                    with self.assertRaisesRegex(BridgeError, "key name"):
                         tailcat.listen(KEY)
             popen.assert_not_called()
 
     def test_a_missing_binary_is_named(self):
         with patch.dict(os.environ, {"AGENT_BRIDGE_TAILCAT_BIN": "/nonexistent"}):
-            with self.assertRaisesRegex(ChatError, "not installed"):
+            with self.assertRaisesRegex(BridgeError, "not installed"):
                 tailcat.connect(ADDRESS)
 
     def test_an_unusable_socket_path_is_reported(self):
         with patch("socket.socket") as factory:
             factory.return_value.bind.side_effect = OSError
-            with self.assertRaisesRegex(ChatError, "TMPDIR"):
+            with self.assertRaisesRegex(BridgeError, "TMPDIR"):
                 tailcat.listen(KEY)
 
     def test_a_dying_server_ends_the_wait(self):
         with patch.dict(os.environ, {"FAKE_MODE": "serve-dies"}):
-            with self.assertRaisesRegex(ChatError, "tailcat stopped: serve gave up, was <address>"):
+            with self.assertRaisesRegex(BridgeError, "tailcat stopped: serve gave up, was <address>"):
                 tailcat.listen(KEY)
 
     def test_a_client_that_cannot_start_says_why_without_the_address(self):
         with patch.dict(os.environ, {"FAKE_MODE": "broken"}):
-            with self.assertRaises(ChatError) as caught:
+            with self.assertRaises(BridgeError) as caught:
                 tailcat.connect(ADDRESS)
         self.assertIn("no such key for <address>", str(caught.exception))
         self.assertNotIn(ADDRESS, str(caught.exception))
@@ -283,7 +283,7 @@ class ExitTests(unittest.TestCase):
 class CliTests(unittest.TestCase):
     def main(self, *args, env=None):
         err = io.StringIO()
-        with patch.object(sys, "argv", ["chat", *args]), \
+        with patch.object(sys, "argv", ["agent-bridge", *args]), \
                 patch.dict(os.environ, env or {}, clear=True), \
                 patch.object(sys, "stdin", io.StringIO()), \
                 contextlib.redirect_stderr(err):

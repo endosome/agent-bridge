@@ -73,7 +73,7 @@ class LiveTailcat(unittest.TestCase):
         command = ["docker", "exec", "-i"]
         for item in env:
             command += ["-e", item]
-        side = Piped([*command, self.box[which], "bash", "/src/chat.sh",
+        side = Piped([*command, self.box[which], "bash", "/src/agent-bridge.sh",
                       "--channel", "tailcat", *args])
         self.addCleanup(side.destroy)
         return side
@@ -110,7 +110,7 @@ class LiveTailcat(unittest.TestCase):
                         "    if p.isdigit() and int(p) != os.getpid():\n"
                         "        try:\n"
                         "            c = open(f'/proc/{p}/cmdline','rb').read()\n"
-                        "            if b'chat.cli' in c or b'--key=intruder' in c:\n"
+                        "            if b'agent_bridge.cli' in c or b'--key=intruder' in c:\n"
                         "                os.kill(int(p), signal.SIGTERM)\n"
                         "        except OSError: pass\n"], check=True)
         # The control: the same listener, the right key.

@@ -3,10 +3,10 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from chat.api import BotAPI
-from chat.core import (ANNOUNCE, HUMAN, WORKER, Binding, ChatError, Message,
+from agent_bridge.api import BotAPI
+from agent_bridge.core import (ANNOUNCE, HUMAN, WORKER, Binding, BridgeError, Message,
                        Session, incoming)
-from chat.telegram import Telegram, pair, setup, updates
+from agent_bridge.telegram import Telegram, pair, setup, updates
 
 
 def message(text="/msg@LocalBot hello", room=-10, sender=42, bot=True, date=None):
@@ -91,13 +91,13 @@ class UpdatesTests(unittest.TestCase):
         self.assertEqual(next(updates(self.api)), message())
 
     def test_api_errors_propagate_to_the_caller(self):
-        self.api.call.side_effect = ChatError("getUpdates failed.")
-        with self.assertRaises(ChatError):
+        self.api.call.side_effect = BridgeError("getUpdates failed.")
+        with self.assertRaises(BridgeError):
             next(updates(self.api))
 
 
 class PairTests(unittest.TestCase):
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     @patch("builtins.input", return_value="-10")
     def test_pair_only_fresh_human_command_in_named_room(self, answer, _nonce):
         command = "/pair@LocalBot abc"
@@ -109,13 +109,13 @@ class PairTests(unittest.TestCase):
         self.assertEqual(list(stream), [])
         answer.assert_called_once()
 
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     @patch("builtins.input", return_value="-99")
     def test_pair_refuses_wrong_confirmation(self, *_):
-        with self.assertRaises(ChatError):
+        with self.assertRaises(BridgeError):
             pair(iter([message("/start@LocalBot abc", bot=False)]), "Infra", "LocalBot")
 
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     @patch("builtins.input", return_value="-10")
     def test_both_start_and_pair_commands_are_accepted_case_insensitively(self, *_):
         for text in ("/start@LocalBot abc", "/pair@LocalBot abc",
@@ -124,35 +124,35 @@ class PairTests(unittest.TestCase):
                 stream = iter([message(text, bot=False)])
                 self.assertEqual(pair(stream, "Infra", "LocalBot"), "-10")
 
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     def test_commands_sent_by_bots_never_pair(self, _nonce):
         for sender in ({"is_bot": True, "id": 1, "username": "X"}, {"id": 1}):
             with self.subTest(sender=sender):
                 msg = dict(message("/pair@LocalBot abc"), **{"from": sender})
-                with self.assertRaisesRegex(ChatError, "before confirmation"):
+                with self.assertRaisesRegex(BridgeError, "before confirmation"):
                     pair(iter([msg]), "Infra", "LocalBot")
 
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     def test_a_different_bot_address_or_nonce_never_pairs(self, _nonce):
         for text in ("/pair@OtherBot abc", "/pair@LocalBot wrong", "/pair@LocalBot",
                      "/pair@LocalBot abc extra", "x /pair@LocalBot abc",
                      "/pairing@LocalBot abc"):
             with self.subTest(text=text):
-                with self.assertRaisesRegex(ChatError, "before confirmation"):
+                with self.assertRaisesRegex(BridgeError, "before confirmation"):
                     pair(iter([message(text, bot=False)]), "Infra", "LocalBot")
 
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     def test_an_exhausted_stream_raises(self, _nonce):
-        with self.assertRaisesRegex(ChatError, "Pairing ended before confirmation."):
+        with self.assertRaisesRegex(BridgeError, "Pairing ended before confirmation."):
             pair(iter([]), "Infra", "LocalBot")
 
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     @patch("builtins.input", return_value=" -10 ")
     def test_confirmation_is_stripped(self, _input, _nonce):
         stream = iter([message("/pair@LocalBot abc", bot=False)])
         self.assertEqual(pair(stream, "Infra", "LocalBot"), "-10")
 
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     @patch("builtins.input", return_value="-10")
     def test_a_hostile_title_is_escaped_before_printing(self, _input, _nonce):
         msg = message("/pair@LocalBot abc", bot=False)
@@ -162,7 +162,7 @@ class PairTests(unittest.TestCase):
         printed = " ".join(str(call.args[0]) for call in shown.call_args_list)
         self.assertNotIn("\x1b", printed)
 
-    @patch("chat.telegram.secrets.token_hex", return_value="deadbeefdeadbeef")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="deadbeefdeadbeef")
     @patch("builtins.input", return_value="-10")
     def test_the_nonce_is_printed_in_both_the_link_and_the_command(self, _input, _nonce):
         with patch("builtins.print") as shown:
@@ -290,14 +290,14 @@ class SendTests(unittest.TestCase):
 
     def test_length(self):
         self.channel.send("a" * (4096 - len("/msg@RemoteBot ")))
-        with self.assertRaises(ChatError):
+        with self.assertRaises(BridgeError):
             self.channel.send("a" * 4096)
         self.assertEqual(self.api.call.call_count, 1)
 
     def test_the_prefix_counts_towards_the_limit(self):
         limit = 4096 - len("/msg@RemoteBot ")
         self.channel.send("a" * limit)
-        with self.assertRaisesRegex(ChatError, "including the address"):
+        with self.assertRaisesRegex(BridgeError, "including the address"):
             self.channel.send("a" * (limit + 1))
 
     def test_the_destination_is_always_the_bound_room(self):
@@ -310,8 +310,8 @@ class SendTests(unittest.TestCase):
                          {"is_disabled": True})
 
     def test_api_errors_are_propagated_unchanged(self):
-        self.api.call.side_effect = ChatError("sendMessage failed (HTTP 403).")
-        with self.assertRaisesRegex(ChatError, "HTTP 403"):
+        self.api.call.side_effect = BridgeError("sendMessage failed (HTTP 403).")
+        with self.assertRaisesRegex(BridgeError, "HTTP 403"):
             self.channel.send("hi")
 
     def test_text_is_not_reinterpreted_as_a_local_command(self):
@@ -321,20 +321,20 @@ class SendTests(unittest.TestCase):
 
 
 class SetupTests(unittest.TestCase):
-    @patch("chat.telegram.getpass", return_value="fake")
-    @patch("chat.telegram.BotAPI")
+    @patch("agent_bridge.telegram.getpass", return_value="fake")
+    @patch("agent_bridge.telegram.BotAPI")
     def test_webhook_preserved(self, api, _secret):
         api.return_value.call.side_effect = [{}, {"url": "active"}]
-        with self.assertRaisesRegex(ChatError, "Webhook"):
+        with self.assertRaisesRegex(BridgeError, "Webhook"):
             setup("Infra", "RemoteBot")
         self.assertEqual(api.return_value.call.call_count, 2)
         self.assertNotIn("setWebhook",
                          [call.args[0] for call in api.return_value.call.call_args_list])
 
-    @patch("chat.telegram.getpass", return_value="fake")
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.getpass", return_value="fake")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     @patch("builtins.input", side_effect=["Infra", "-10", "@RemoteBot", "42"])
-    @patch("chat.telegram.BotAPI")
+    @patch("agent_bridge.telegram.BotAPI")
     def test_wizard(self, api, *_):
         api.return_value.call.side_effect = [
             {"username": "LocalBot", "id": 1}, {},
@@ -345,10 +345,10 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(channel.binding, Binding("-10", "42"))
         self.assertEqual(next(incoming(channel)), "[42] hello")
 
-    @patch("chat.telegram.getpass", return_value="fake")
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.getpass", return_value="fake")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
     @patch("builtins.input", side_effect=["-10", "42"])
-    @patch("chat.telegram.BotAPI")
+    @patch("agent_bridge.telegram.BotAPI")
     def test_arguments_skip_the_title_and_peer_prompts(self, api, answers, *_):
         api.return_value.call.side_effect = [
             {"username": "LocalBot", "id": 1}, {},
@@ -361,7 +361,7 @@ class SetupTests(unittest.TestCase):
     @patch("builtins.input", return_value="   ")
     def test_the_instructions_point_at_botfather_not_a_guessed_menu(self, _input):
         with patch("builtins.print") as shown:
-            with self.assertRaises(ChatError):
+            with self.assertRaises(BridgeError):
                 setup(None, None)
         printed = " ".join(str(call.args[0]) for call in shown.call_args_list)
         self.assertIn("Bot-to-Bot Communication Mode", printed)
@@ -370,14 +370,14 @@ class SetupTests(unittest.TestCase):
 
     @patch("builtins.input", return_value="   ")
     def test_an_empty_title_stops_before_the_token_is_requested(self, _input):
-        with patch("chat.telegram.getpass") as secret:
-            with self.assertRaisesRegex(ChatError, "Group title required."):
+        with patch("agent_bridge.telegram.getpass") as secret:
+            with self.assertRaisesRegex(BridgeError, "Group title required."):
                 setup(None, None)
         secret.assert_not_called()
 
-    @patch("chat.telegram.getpass", return_value="fake")
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
-    @patch("chat.telegram.BotAPI")
+    @patch("agent_bridge.telegram.getpass", return_value="fake")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.BotAPI")
     def test_invalid_peer_usernames_are_refused(self, api, *_):
         for peer in ("abc", "a" * 33, "bad-name", "bad.name", "LocalBot", "localbot",
                      "", "Remote Bot", "Rémotebot"):
@@ -388,12 +388,12 @@ class SetupTests(unittest.TestCase):
                       "message": message("/start@LocalBot abc", bot=False)}],
                 ]
                 with patch("builtins.input", side_effect=["-10", peer]):
-                    with self.assertRaisesRegex(ChatError, "Invalid or local bot username"):
+                    with self.assertRaisesRegex(BridgeError, "Invalid or local bot username"):
                         setup("Infra", None)
 
-    @patch("chat.telegram.getpass", return_value="fake")
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
-    @patch("chat.telegram.BotAPI")
+    @patch("agent_bridge.telegram.getpass", return_value="fake")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.BotAPI")
     def test_invalid_peer_ids_are_refused(self, api, *_):
         for peer_id in ("0", "-42", "4 2", "", "abc", "1" * 21, "042", "4.2"):
             with self.subTest(peer_id=peer_id):
@@ -403,24 +403,24 @@ class SetupTests(unittest.TestCase):
                       "message": message("/start@LocalBot abc", bot=False)}],
                 ]
                 with patch("builtins.input", side_effect=["-10", "RemoteBot", peer_id]):
-                    with self.assertRaisesRegex(ChatError, "Invalid or local bot ID"):
+                    with self.assertRaisesRegex(BridgeError, "Invalid or local bot ID"):
                         setup("Infra", None)
 
-    @patch("chat.telegram.getpass", return_value="fake")
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
-    @patch("chat.telegram.BotAPI")
+    @patch("agent_bridge.telegram.getpass", return_value="fake")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.BotAPI")
     def test_the_local_bot_id_cannot_be_used_as_the_peer(self, api, *_):
         api.return_value.call.side_effect = [
             {"username": "LocalBot", "id": 77}, {},
             [{"update_id": 1, "message": message("/start@LocalBot abc", bot=False)}],
         ]
         with patch("builtins.input", side_effect=["-10", "RemoteBot", "77"]):
-            with self.assertRaisesRegex(ChatError, "Invalid or local bot ID"):
+            with self.assertRaisesRegex(BridgeError, "Invalid or local bot ID"):
                 setup("Infra", None)
 
-    @patch("chat.telegram.getpass", return_value="fake")
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
-    @patch("chat.telegram.BotAPI")
+    @patch("agent_bridge.telegram.getpass", return_value="fake")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.BotAPI")
     def test_the_peer_username_is_normalised(self, api, *_):
         api.return_value.call.side_effect = [
             {"username": "LocalBot", "id": 1}, {},
@@ -429,15 +429,15 @@ class SetupTests(unittest.TestCase):
         with patch("builtins.input", side_effect=["-10", "  @RemoteBot  ", "42"]):
             self.assertEqual(setup("Infra", None).peer, "RemoteBot")
 
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
-    @patch("chat.telegram.getpass", return_value="  bad  ")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.getpass", return_value="  bad  ")
     def test_the_token_is_stripped_before_validation(self, _secret, _nonce):
-        with self.assertRaisesRegex(ChatError, "Invalid token format"):
+        with self.assertRaisesRegex(BridgeError, "Invalid token format"):
             setup("Infra", "RemoteBot")
 
-    @patch("chat.telegram.getpass", return_value="fake")
-    @patch("chat.telegram.secrets.token_hex", return_value="abc")
-    @patch("chat.telegram.BotAPI")
+    @patch("agent_bridge.telegram.getpass", return_value="fake")
+    @patch("agent_bridge.telegram.secrets.token_hex", return_value="abc")
+    @patch("agent_bridge.telegram.BotAPI")
     def test_the_setup_order_is_getme_then_webhook(self, api, *_):
         api.return_value.call.side_effect = [
             {"username": "LocalBot", "id": 1}, {},
@@ -451,14 +451,14 @@ class SetupTests(unittest.TestCase):
 
 class TokenTests(unittest.TestCase):
     def test_bad_token(self):
-        with self.assertRaises(ChatError):
+        with self.assertRaises(BridgeError):
             BotAPI("invalid")
 
-    @patch("chat.api.build_opener")
+    @patch("agent_bridge.api.build_opener")
     def test_error_redaction(self, opener):
         token = "123" + ":" + "x" * 30
         for code in (401, 403, 409, 429, 500):
             opener.return_value.open.side_effect = HTTPError(token, code, token, {}, None)
-            with self.assertRaises(ChatError) as caught:
+            with self.assertRaises(BridgeError) as caught:
                 BotAPI(token).call("getMe")
             self.assertNotIn(token, str(caught.exception))

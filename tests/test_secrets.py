@@ -77,7 +77,7 @@ class ReadmeContractTests(unittest.TestCase):
     def test_every_label_the_code_emits_is_documented(self):
         import sys
         sys.path.insert(0, str(ROOT))
-        from chat.core import HUMAN, MASTER, PEER, WORKER, Session
+        from agent_bridge.core import HUMAN, MASTER, PEER, WORKER, Session
         emitted = {Session(MASTER).label("x", PEER),
                    Session(WORKER).label("x", PEER),
                    Session().label("x", HUMAN)}
@@ -107,8 +107,8 @@ class UnattendedContractTests(unittest.TestCase):
 
     def setUp(self):
         self.readme = (ROOT / "README.md").read_text()
-        self.cli = (ROOT / "chat" / "cli.py").read_text()
-        self.bootstrap = (ROOT / "chat.sh").read_text()
+        self.cli = (ROOT / "agent_bridge" / "cli.py").read_text()
+        self.bootstrap = (ROOT / "agent-bridge.sh").read_text()
 
     def test_every_environment_variable_the_bootstrap_reads_is_documented(self):
         names = set(re.findall(r"AGENT_BRIDGE_[A-Z_]+", self.bootstrap))
@@ -132,7 +132,7 @@ class UnattendedContractTests(unittest.TestCase):
         self.assertIn("mkfifo", self.readme)
 
     def test_every_environment_variable_the_cli_reads_is_documented(self):
-        tailcat = (ROOT / "chat" / "tailcat.py").read_text()
+        tailcat = (ROOT / "agent_bridge" / "tailcat.py").read_text()
         names = set(re.findall(r"AGENT_BRIDGE_[A-Z_]+", self.cli + tailcat))
         self.assertIn("AGENT_BRIDGE_TOKEN", names)
         for name in names:

@@ -27,7 +27,7 @@ FIFO = ('setsid bash "$@" 0<>outbox >inbox 2>log & echo $! >pid; '
         'wait $! 2>/dev/null; echo $? >status.new; mv status.new status')
 # The same, with the launcher fetched by curl.
 CURL = FIFO.replace('setsid bash "$@"',
-                    'setsid bash <(curl -fsSL "$AGENT_BRIDGE_RAW/chat.sh") "$@"')
+                    'setsid bash <(curl -fsSL "$AGENT_BRIDGE_RAW/agent-bridge.sh") "$@"')
 
 
 def until(condition, seconds=30.0, what="condition"):
@@ -42,12 +42,12 @@ def until(condition, seconds=30.0, what="condition"):
 
 
 class Bridge:
-    """One side, started through chat.sh and fed through a fifo."""
+    """One side, started through agent-bridge.sh and fed through a fifo."""
 
     def __init__(self, args, env, curl=False):
         self.dir = Path(tempfile.mkdtemp(prefix="e2e-side-"))
         os.mkfifo(self.dir / "outbox")
-        command = [] if curl else [str(ROOT / "chat.sh")]
+        command = [] if curl else [str(ROOT / "agent-bridge.sh")]
         self.shell = subprocess.Popen(
             ["bash", "-c", CURL if curl else FIFO, "recipe", *command, *args],
             cwd=self.dir, env=env, stdin=subprocess.DEVNULL)

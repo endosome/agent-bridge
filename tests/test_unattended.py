@@ -7,9 +7,9 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from chat import cli, telegram
-from chat.core import (ACK, ANNOUNCE, HUMAN, MASTER, PEER, WORKER, Binding,
-                       ChatError, Session)
+from agent_bridge import cli, telegram
+from agent_bridge.core import (ACK, ANNOUNCE, HUMAN, MASTER, PEER, WORKER, Binding,
+                       BridgeError, Session)
 
 TOKEN = "123456789" + ":" + "A" * 30
 FULL = {"AGENT_BRIDGE_TOKEN": TOKEN, "AGENT_BRIDGE_ROOM_ID": "-1001234567890",
@@ -30,14 +30,14 @@ def environment(values):
 
 def launch(argv=(), values=FULL, isatty=False, **patches):
     out, err = io.StringIO(), io.StringIO()
-    with environment(values), patch("sys.argv", ["chat.sh", *argv]):
+    with environment(values), patch("sys.argv", ["agent-bridge.sh", *argv]):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             with patch("sys.stdin") as stdin:
                 stdin.isatty.return_value = isatty
                 with contextlib.ExitStack() as stack:
                     mocks = {name: stack.enter_context(patch(name, **kwargs))
                              for name, kwargs in patches.items()}
-                    run = mocks.get("chat.cli.run")
+                    run = mocks.get("agent_bridge.cli.run")
                     if run is not None:
                         # Compare against the live streams, inside the redirect.
                         run.side_effect = lambda *a, **kw: (
@@ -51,23 +51,23 @@ def launch(argv=(), values=FULL, isatty=False, **patches):
 class GateTests(unittest.TestCase):
     def test_every_value_supplied_needs_no_terminal(self):
         code, _out, _err, mocks = launch(
-            **{"chat.cli.DIRECT": {"new": {"telegram": Mock()}},
-               "chat.cli.run": {"return_value": 0}})
+            **{"agent_bridge.cli.DIRECT": {"new": {"telegram": Mock()}},
+               "agent_bridge.cli.run": {"return_value": 0}})
         self.assertEqual(code, 0)
-        mocks["chat.cli.run"].assert_called_once()
+        mocks["agent_bridge.cli.run"].assert_called_once()
 
     def test_the_direct_factory_receives_exactly_the_supplied_values(self):
         factory = Mock()
-        launch(**{"chat.cli.DIRECT": {"new": {"telegram": factory}},
-                  "chat.cli.run": {"return_value": 0}})
+        launch(**{"agent_bridge.cli.DIRECT": {"new": {"telegram": factory}},
+                  "agent_bridge.cli.run": {"return_value": 0}})
         factory.assert_called_once_with("-1001234567890", "RemoteBot", "42",
                                         TOKEN, None)
 
     def test_received_lines_go_to_stdout_and_chatter_to_stderr(self):
         _code, _out, _err, mocks = launch(
-            **{"chat.cli.DIRECT": {"new": {"telegram": Mock()}},
-               "chat.cli.run": {"return_value": 0}})
-        self.assertTrue(mocks["chat.cli.run"].seen_stderr)
+            **{"agent_bridge.cli.DIRECT": {"new": {"telegram": Mock()}},
+               "agent_bridge.cli.run": {"return_value": 0}})
+        self.assertTrue(mocks["agent_bridge.cli.run"].seen_stderr)
 
     def test_only_the_token_and_peer_id_are_mandatory(self):
         """The group id and the peer's username are derived when omitted."""
@@ -82,14 +82,14 @@ class GateTests(unittest.TestCase):
                 partial = {k: v for k, v in FULL.items() if k != optional}
                 code, _out, _err, _m = launch(
                     values=partial,
-                    **{"chat.cli.DIRECT": {"new": {"telegram": Mock()}},
-                       "chat.cli.run": {"return_value": 0}})
+                    **{"agent_bridge.cli.DIRECT": {"new": {"telegram": Mock()}},
+                       "agent_bridge.cli.run": {"return_value": 0}})
                 self.assertEqual(code, 0)
 
     def test_the_refusal_names_every_value_needed(self):
         with self.assertRaises(SystemExit):
             _code, _out, err, _m = launch(values={})
-        with environment({}), patch("sys.argv", ["chat.sh"]):
+        with environment({}), patch("sys.argv", ["agent-bridge.sh"]):
             captured = io.StringIO()
             with contextlib.redirect_stderr(captured):
                 with patch("sys.stdin") as stdin:
@@ -103,34 +103,34 @@ class GateTests(unittest.TestCase):
     def test_a_terminal_still_gets_the_wizard(self):
         setup = Mock()
         launch(values={}, isatty=True,
-               **{"chat.cli.CHANNELS": {"new": {"telegram": setup}},
-                  "chat.cli.run": {"return_value": 0}})
+               **{"agent_bridge.cli.CHANNELS": {"new": {"telegram": setup}},
+                  "agent_bridge.cli.run": {"return_value": 0}})
         setup.assert_called_once_with(None, None, None)
 
     def test_a_token_in_the_environment_skips_the_hidden_prompt(self):
         setup = Mock()
         launch(values={"AGENT_BRIDGE_TOKEN": TOKEN}, isatty=True,
-               **{"chat.cli.CHANNELS": {"new": {"telegram": setup}},
-                  "chat.cli.run": {"return_value": 0}})
+               **{"agent_bridge.cli.CHANNELS": {"new": {"telegram": setup}},
+                  "agent_bridge.cli.run": {"return_value": 0}})
         self.assertEqual(setup.call_args.args[2], TOKEN)
 
     def test_the_token_is_never_a_command_line_flag(self):
-        source = open("chat/cli.py").read()
+        source = open("agent_bridge/cli.py").read()
         self.assertNotIn("--token", source)
         self.assertIn("AGENT_BRIDGE_TOKEN", source)
 
     def test_the_role_can_come_from_the_environment(self):
         _code, _out, err, _m = launch(
             values=dict(FULL, AGENT_BRIDGE_ROLE="worker"),
-            **{"chat.cli.DIRECT": {"new": {"telegram": Mock()}},
-               "chat.cli.run": {"return_value": 0}})
-        session = _m["chat.cli.run"].call_args.args[1]
+            **{"agent_bridge.cli.DIRECT": {"new": {"telegram": Mock()}},
+               "agent_bridge.cli.run": {"return_value": 0}})
+        session = _m["agent_bridge.cli.run"].call_args.args[1]
         self.assertEqual(session.role, WORKER)
 
     def test_an_unknown_role_in_the_environment_is_refused_before_any_call(self):
         factory = Mock(side_effect=AssertionError("connected despite a bad role"))
         code, _out, err, _m = launch(values=dict(FULL, AGENT_BRIDGE_ROLE="boss"),
-                                     **{"chat.cli.DIRECT": {"new": {"telegram": factory}}})
+                                     **{"agent_bridge.cli.DIRECT": {"new": {"telegram": factory}}})
         self.assertEqual(code, 1)
         self.assertIn("Unknown role", err)
         factory.assert_not_called()
@@ -144,7 +144,7 @@ class ConnectTests(unittest.TestCase):
 
     def connect(self, room="-1001234567890", peer="RemoteBot", peer_id="42",
                 webhook=None, me=None):
-        with patch("chat.telegram.BotAPI", return_value=self.api(webhook, me)):
+        with patch("agent_bridge.telegram.BotAPI", return_value=self.api(webhook, me)):
             return telegram.connect(room, peer, peer_id, TOKEN)
 
     def test_a_valid_binding_is_returned_without_prompting(self):
@@ -154,14 +154,14 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual((channel.username, channel.peer), ("LocalBot", "RemoteBot"))
 
     def test_no_pairing_round_trip_happens(self):
-        with patch("chat.telegram.pair", side_effect=AssertionError("paired")):
+        with patch("agent_bridge.telegram.pair", side_effect=AssertionError("paired")):
             self.connect()
 
     def test_invalid_group_ids_are_refused(self):
         # "" and None now mean "derive it"; see tests/test_discovery.py.
         for room in ("abc", "0", "-0", "1.5", "-", "12 34", "-" + "9" * 25):
             with self.subTest(room=room):
-                with self.assertRaisesRegex(ChatError, "Invalid group ID"):
+                with self.assertRaisesRegex(BridgeError, "Invalid group ID"):
                     self.connect(room=room)
 
     def test_positive_and_negative_ids_are_both_accepted(self):
@@ -170,25 +170,25 @@ class ConnectTests(unittest.TestCase):
                 self.assertEqual(self.connect(room=room).binding.room, room)
 
     def test_a_webhook_stops_the_connection(self):
-        with self.assertRaisesRegex(ChatError, "Webhook active"):
+        with self.assertRaisesRegex(BridgeError, "Webhook active"):
             self.connect(webhook="https://example.com/hook")
 
     def test_the_peer_is_validated_exactly_as_the_wizard_does(self):
         # "" and None now mean "derive it"; see tests/test_discovery.py.
         for peer in ("abc", "bad-name", "LocalBot", "a" * 33):
             with self.subTest(peer=peer):
-                with self.assertRaisesRegex(ChatError, "Invalid or local bot username"):
+                with self.assertRaisesRegex(BridgeError, "Invalid or local bot username"):
                     self.connect(peer=peer)
         for peer_id in ("0", "-42", "", None, "abc", "7"):   # never derivable
             with self.subTest(peer_id=peer_id):
-                with self.assertRaisesRegex(ChatError, "Invalid or local bot ID"):
+                with self.assertRaisesRegex(BridgeError, "Invalid or local bot ID"):
                     self.connect(peer_id=peer_id)
 
     def test_a_leading_at_sign_is_accepted(self):
         self.assertEqual(self.connect(peer=" @RemoteBot ").peer, "RemoteBot")
 
     def test_a_malformed_token_is_refused_before_any_call(self):
-        with self.assertRaisesRegex(ChatError, "Invalid token format"):
+        with self.assertRaisesRegex(BridgeError, "Invalid token format"):
             telegram.connect("-10", "RemoteBot", "42", "nope")
 
 
@@ -225,7 +225,7 @@ class EndToEndTests(unittest.TestCase):
             if method == "getUpdates":
                 if queue:
                     return queue.pop(0)
-                raise ChatError("getUpdates failed. Check connectivity and retry.")
+                raise BridgeError("getUpdates failed. Check connectivity and retry.")
             if method == "sendMessage":
                 return {"message_id": 1}
             return {"getMe": ME, "getWebhookInfo": {}}[method]
@@ -238,9 +238,9 @@ class EndToEndTests(unittest.TestCase):
         api = self.fake_api(*batches)
         out, err = io.StringIO(), io.StringIO()
         with environment(dict(FULL, AGENT_BRIDGE_ROLE=role)):
-            with patch("chat.telegram.BotAPI", return_value=api):
-                with patch("chat.cli.threading.Thread", Inline):
-                    with patch("sys.argv", ["chat.sh"]):
+            with patch("agent_bridge.telegram.BotAPI", return_value=api):
+                with patch("agent_bridge.cli.threading.Thread", Inline):
+                    with patch("sys.argv", ["agent-bridge.sh"]):
                         with contextlib.redirect_stdout(out):
                             with contextlib.redirect_stderr(err):
                                 with patch("sys.stdin") as stdin:
@@ -282,9 +282,9 @@ class EndToEndTests(unittest.TestCase):
 
     def test_an_outgoing_line_is_addressed_to_the_peer(self):
         api = self.fake_api()
-        with patch("chat.telegram.BotAPI", return_value=api):
+        with patch("agent_bridge.telegram.BotAPI", return_value=api):
             channel = telegram.connect("-1001234567890", "RemoteBot", "42", TOKEN)
-        with patch("chat.cli.threading.Thread"):
+        with patch("agent_bridge.cli.threading.Thread"):
             with patch("builtins.input", side_effect=["ship it", "/quit"]):
                 with contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(cli.run(channel, Session(WORKER),
@@ -316,7 +316,7 @@ class DocumentedInvocationTests(unittest.TestCase):
     """
 
     def examples(self):
-        """Every `bash chat.sh` command in the unattended section, with
+        """Every `bash agent-bridge.sh` command in the unattended section, with
         backslash continuations joined."""
         import pathlib
         readme = (pathlib.Path(__file__).resolve().parent.parent
@@ -326,7 +326,7 @@ class DocumentedInvocationTests(unittest.TestCase):
         lines, found = block.splitlines(), []
         for index, line in enumerate(lines):
             stripped = line.strip()
-            if not stripped.startswith("bash chat.sh "):
+            if not stripped.startswith("bash agent-bridge.sh "):
                 continue
             command, cursor = stripped, index
             while command.endswith("\\"):
@@ -343,8 +343,8 @@ class DocumentedInvocationTests(unittest.TestCase):
                 factory = Mock()
                 code, _out, _err, _m = launch(
                     argv, values={"AGENT_BRIDGE_TOKEN": TOKEN},
-                    **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
-                       "chat.cli.run": {"return_value": 0}})
+                    **{"agent_bridge.cli.DIRECT": {"new": {"telegram": factory}},
+                       "agent_bridge.cli.run": {"return_value": 0}})
                 self.assertEqual(code, 0)
                 factory.assert_called_once()
 
@@ -353,8 +353,8 @@ class DocumentedInvocationTests(unittest.TestCase):
         self.assertIn("RemoteBot", argv)
         factory = Mock()
         launch(argv, values={"AGENT_BRIDGE_TOKEN": TOKEN},
-               **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
-                  "chat.cli.run": {"return_value": 0}})
+               **{"agent_bridge.cli.DIRECT": {"new": {"telegram": factory}},
+                  "agent_bridge.cli.run": {"return_value": 0}})
         factory.assert_called_once_with("-1001234567890", "RemoteBot", "42",
                                         TOKEN, None)
 
@@ -362,13 +362,13 @@ class DocumentedInvocationTests(unittest.TestCase):
         factory = Mock()
         launch(["--room-id", "-10", "--peer-id", "42", "--peer", "RemoteBot"],
                values={"AGENT_BRIDGE_TOKEN": TOKEN},
-               **{"chat.cli.DIRECT": {"new": {"telegram": factory}},
-                  "chat.cli.run": {"return_value": 0}})
+               **{"agent_bridge.cli.DIRECT": {"new": {"telegram": factory}},
+                  "agent_bridge.cli.run": {"return_value": 0}})
         factory.assert_called_once_with("-10", "RemoteBot", "42", TOKEN, None)
 
     def test_the_wizard_still_takes_title_then_peer_positionally(self):
         setup = Mock()
         launch(["Infrastructure Agents", "RemoteBot"], values={}, isatty=True,
-               **{"chat.cli.CHANNELS": {"new": {"telegram": setup}},
-                  "chat.cli.run": {"return_value": 0}})
+               **{"agent_bridge.cli.CHANNELS": {"new": {"telegram": setup}},
+                  "agent_bridge.cli.run": {"return_value": 0}})
         setup.assert_called_once_with("Infrastructure Agents", "RemoteBot", None)

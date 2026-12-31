@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Iterator, Optional
 
-from .core import PEER, Binding, ChatError, Message
+from .core import PEER, Binding, BridgeError, Message
 
 ROOM = "tailcat"
 SENDER = "peer"      # there is only one possible peer
@@ -41,7 +41,7 @@ class Tailcat:
         self.binding = Binding(ROOM, SENDER)
         self.connected = threading.Event()
         self.closed = threading.Event()
-        self.error: Optional[ChatError] = None
+        self.error: Optional[BridgeError] = None
         self._inbox = queue.Queue(BACKLOG)
         self._lock = threading.Lock()          # which socket is current
         self._writing = threading.Lock()       # one line on the wire at a time
@@ -60,12 +60,12 @@ class Tailcat:
 
     def send(self, text: str) -> None:
         if len(text) > LIMIT or "\n" in text:
-            raise ChatError(f"A message is one line of at most {LIMIT} characters.")
+            raise BridgeError(f"A message is one line of at most {LIMIT} characters.")
         if not self.connected.is_set() or not self._write(text):
-            raise ChatError("Not connected to the peer. The line was not sent.")
+            raise BridgeError("Not connected to the peer. The line was not sent.")
 
     def fail(self, reason: str) -> None:
-        self.error = ChatError(reason)      # raised once the backlog is read
+        self.error = BridgeError(reason)      # raised once the backlog is read
 
     def close(self) -> None:
         if not self.closed.is_set() and self.connected.is_set():
@@ -161,7 +161,7 @@ class Tailcat:
 def binary() -> str:
     found = shutil.which(os.environ.get("AGENT_BRIDGE_TAILCAT_BIN") or "tailcat")
     if not found:
-        raise ChatError("tailcat is not installed, or not on PATH. See the README.")
+        raise BridgeError("tailcat is not installed, or not on PATH. See the README.")
     return found
 
 
@@ -169,7 +169,7 @@ def key_name() -> str:
     name = os.environ.get("AGENT_BRIDGE_TAILCAT_KEY") or "agent-bridge"
     # "new" would make a throwaway key, so no address or allow-list would match.
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name) or name == "new":
-        raise ChatError("Invalid tailcat key name.")
+        raise BridgeError("Invalid tailcat key name.")
     return name
 
 
@@ -197,7 +197,7 @@ def listen(peer_key: str) -> Tailcat:
     """Serve one allowed client key."""
     # Never empty and never a list: tailcat reads an empty --allow as "anyone".
     if not re.fullmatch(r"nodekey:[0-9a-f]{64}", peer_key or ""):
-        raise ChatError("Invalid peer key. Expected nodekey: and 64 hex digits.")
+        raise BridgeError("Invalid peer key. Expected nodekey: and 64 hex digits.")
     program, name = binary(), key_name()
     private = tempfile.mkdtemp(prefix="bridge-")        # mode 0700
     path = os.path.join(private, "s")
@@ -206,7 +206,7 @@ def listen(peer_key: str) -> Tailcat:
         server.bind(path)
     except OSError:
         shutil.rmtree(private, ignore_errors=True)
-        raise ChatError("Cannot create the local socket. Set a shorter TMPDIR.") from None
+        raise BridgeError("Cannot create the local socket. Set a shorter TMPDIR.") from None
     server.listen()
     log = tempfile.TemporaryFile(dir=private)
     process = subprocess.Popen(
@@ -246,7 +246,7 @@ def listen(peer_key: str) -> Tailcat:
 def connect(address: str) -> Tailcat:
     """Dial the listener, and dial again whenever the connection dies."""
     if not re.fullmatch(r"tc[A-Za-z0-9_-]{20,}", address or ""):
-        raise ChatError("Invalid tailcat address. It starts with 'tc'.")
+        raise BridgeError("Invalid tailcat address. It starts with 'tc'.")
     program, name = binary(), key_name()
     channel = Tailcat()
     running = []

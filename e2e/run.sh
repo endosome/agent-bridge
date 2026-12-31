@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end tests: real processes started through chat.sh.
+# End-to-end tests: real processes started through agent-bridge.sh.
 #
 #   e2e/run.sh [level1] [filter...]   offline: fake Telegram and fake tailcat
 #   e2e/run.sh tailcat-live           real tailcat between two containers

@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from chat.cli import run
-from chat.core import Binding, Channel, ChatError, Message, incoming, safe
+from agent_bridge.cli import run
+from agent_bridge.core import Binding, Channel, BridgeError, Message, incoming, safe
 
 
 class FakeChannel:
@@ -144,13 +144,13 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(channel.sent, ["x"])
 
     def test_chat_error_is_an_exception_with_plain_text(self):
-        error = ChatError("no credentials here")
+        error = BridgeError("no credentials here")
         self.assertIsInstance(error, Exception)
         self.assertEqual(str(error), "no credentials here")
 
 
 class RunTests(unittest.TestCase):
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     @patch("builtins.input", side_effect=[" ", "hello", "/quit"])
     def test_send_and_quit(self, _input, _thread):
         channel = FakeChannel()

@@ -91,7 +91,7 @@ class Shared:
     def test_end_of_input_exits_0(self):
         b = self.side("b", "worker")
         args, env = self.command("a", "master")
-        done = subprocess.run(["bash", str(ROOT / "chat.sh"), *args], env=env,
+        done = subprocess.run(["bash", str(ROOT / "agent-bridge.sh"), *args], env=env,
                               input="only line\n", capture_output=True, text=True,
                               timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)

@@ -7,8 +7,8 @@ import warnings
 from getpass import GetPassWarning
 from unittest.mock import Mock, patch
 
-from chat import cli
-from chat.core import Binding, ChatError, Message
+from agent_bridge import cli
+from agent_bridge.core import Binding, BridgeError, Message
 
 
 class StubChannel:
@@ -51,7 +51,7 @@ class ListenTests(unittest.TestCase):
         self.assertTrue(stopped.is_set())
 
     def test_chat_error_is_shown_verbatim(self):
-        channel = StubChannel(error=ChatError("getUpdates failed. Check connectivity."))
+        channel = StubChannel(error=BridgeError("getUpdates failed. Check connectivity."))
         stopped = threading.Event()
         with captured() as (out, err):
             cli.listen(channel, stopped)
@@ -78,7 +78,7 @@ class ListenTests(unittest.TestCase):
 
 
 class RunTests(unittest.TestCase):
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_starts_a_daemon_listener_thread(self, thread):
         with patch("builtins.input", side_effect=["/quit"]), captured():
             cli.run(StubChannel())
@@ -86,35 +86,35 @@ class RunTests(unittest.TestCase):
         self.assertIs(thread.call_args.kwargs["args"][0].__class__, StubChannel)
         thread.return_value.start.assert_called_once_with()
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_quit_returns_zero_and_sends_nothing(self, _thread):
         channel = StubChannel()
         with patch("builtins.input", side_effect=["/quit"]), captured():
             self.assertEqual(cli.run(channel), 0)
         self.assertEqual(channel.sent, [])
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_blank_lines_are_not_sent(self, _thread):
         channel = StubChannel()
         with patch("builtins.input", side_effect=["", "   ", "\t", "ok", "/quit"]), captured():
             self.assertEqual(cli.run(channel), 0)
         self.assertEqual(channel.sent, ["ok"])
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_quit_must_be_exact(self, _thread):
         channel = StubChannel()
         with patch("builtins.input", side_effect=[" /quit", "/QUIT", "/quit"]), captured():
             self.assertEqual(cli.run(channel), 0)
         self.assertEqual(channel.sent, [" /quit", "/QUIT"])
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_send_failure_is_reported_and_the_loop_continues(self, _thread):
-        channel = StubChannel(send_error=ChatError("sendMessage failed."))
+        channel = StubChannel(send_error=BridgeError("sendMessage failed."))
         with patch("builtins.input", side_effect=["one", "two", "/quit"]), captured() as (_o, err):
             self.assertEqual(cli.run(channel), 0)
         self.assertEqual(err.getvalue().count("sendMessage failed."), 2)
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_a_stopped_listener_ends_the_session_without_sending(self, _thread):
         channel = StubChannel()
         stopped = {}
@@ -124,24 +124,24 @@ class RunTests(unittest.TestCase):
             return "never sent"
 
         original = cli.threading.Event
-        with patch("chat.cli.threading.Event", side_effect=lambda: stopped.setdefault(
+        with patch("agent_bridge.cli.threading.Event", side_effect=lambda: stopped.setdefault(
                 "event", original())):
             with patch("builtins.input", fake_input), captured():
                 self.assertEqual(cli.run(channel), 1)
         self.assertEqual(channel.sent, [])
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_a_listener_that_dies_immediately_ends_the_session(self, _thread):
         dead = threading.Event()
         dead.set()
         channel = StubChannel()
-        with patch("chat.cli.threading.Event", return_value=dead):
+        with patch("agent_bridge.cli.threading.Event", return_value=dead):
             with patch("builtins.input", side_effect=AssertionError("must not read")):
                 with captured():
                     self.assertEqual(cli.run(channel), 1)
         self.assertEqual(channel.sent, [])
 
-    @patch("chat.cli.threading.Thread")
+    @patch("agent_bridge.cli.threading.Thread")
     def test_leading_prompt_mentions_display_only(self, _thread):
         with patch("builtins.input", side_effect=["/quit"]), captured() as (out, _e):
             cli.run(StubChannel())
@@ -154,7 +154,7 @@ class MainTests(unittest.TestCase):
         self.addCleanup(lambda: warnings.filters.__setitem__(slice(None), saved))
 
     def run_main(self, argv, **patches):
-        with patch("sys.argv", ["chat.sh"] + argv), captured() as (out, err):
+        with patch("sys.argv", ["agent-bridge.sh"] + argv), captured() as (out, err):
             with patch("sys.stdin") as stdin:
                 stdin.isatty.return_value = patches.pop("isatty", True)
                 with contextlib.ExitStack() as stack:
@@ -167,7 +167,7 @@ class MainTests(unittest.TestCase):
         with patch.dict(os.environ, environment or {}, clear=False):
             if environment is None:
                 os.environ.pop("AGENT_BRIDGE_PROG", None)
-            with patch("sys.argv", ["chat.sh", "--help"]), captured() as (out, _err):
+            with patch("sys.argv", ["agent-bridge.sh", "--help"]), captured() as (out, _err):
                 with patch("sys.stdin") as stdin:
                     stdin.isatty.return_value = True
                     with self.assertRaises(SystemExit):
@@ -177,24 +177,24 @@ class MainTests(unittest.TestCase):
     def test_usage_names_the_launcher_not_the_python_c_flag(self):
         # python3 -c leaves argv[0] as "-c"; argparse must not print that.
         usage = self.usage()
-        self.assertTrue(usage.startswith("usage: chat.sh "), usage)
+        self.assertTrue(usage.startswith("usage: agent-bridge.sh "), usage)
         self.assertNotIn("usage: -c", usage)
 
     def test_a_wrapper_can_name_itself(self):
-        usage = self.usage({"AGENT_BRIDGE_PROG": "telegram-chat.sh"})
-        self.assertTrue(usage.startswith("usage: telegram-chat.sh "), usage)
+        usage = self.usage({"AGENT_BRIDGE_PROG": "telegram-bridge.sh"})
+        self.assertTrue(usage.startswith("usage: telegram-bridge.sh "), usage)
 
     def test_errors_are_prefixed_with_the_launcher_name(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AGENT_BRIDGE_PROG", None)
-            with patch("sys.argv", ["chat.sh", "--nope"]), captured() as (_o, err):
+            with patch("sys.argv", ["agent-bridge.sh", "--nope"]), captured() as (_o, err):
                 with patch("sys.stdin") as stdin:
                     stdin.isatty.return_value = True
                     with self.assertRaises(SystemExit):
                         cli.main()
         lines = err.getvalue().strip().splitlines()
-        self.assertTrue(lines[0].startswith("usage: chat.sh "), lines)
-        self.assertTrue(lines[-1].startswith("chat.sh: error:"), lines)
+        self.assertTrue(lines[0].startswith("usage: agent-bridge.sh "), lines)
+        self.assertTrue(lines[-1].startswith("agent-bridge.sh: error:"), lines)
 
     def test_a_hostile_program_name_cannot_inject_terminal_controls(self):
         usage = self.usage({"AGENT_BRIDGE_PROG": "evil\x1b[2Jname"})
@@ -202,7 +202,7 @@ class MainTests(unittest.TestCase):
         self.assertIn("evil", usage)
 
     def test_an_empty_program_name_falls_back(self):
-        self.assertTrue(self.usage({"AGENT_BRIDGE_PROG": ""}).startswith("usage: chat.sh "))
+        self.assertTrue(self.usage({"AGENT_BRIDGE_PROG": ""}).startswith("usage: agent-bridge.sh "))
 
     def test_an_absurdly_long_program_name_is_truncated(self):
         usage = self.usage({"AGENT_BRIDGE_PROG": "n" * 500})
@@ -212,7 +212,7 @@ class MainTests(unittest.TestCase):
         self.assertEqual(sorted(cli.CHANNELS), ["telegram"])
 
     def test_non_interactive_stdin_is_refused(self):
-        with patch("sys.argv", ["chat.sh"]), captured() as (_o, err):
+        with patch("sys.argv", ["agent-bridge.sh"]), captured() as (_o, err):
             with patch("sys.stdin") as stdin:
                 stdin.isatty.return_value = False
                 with self.assertRaises(SystemExit) as caught:
@@ -221,7 +221,7 @@ class MainTests(unittest.TestCase):
         self.assertIn("Use an interactive terminal", err.getvalue())
 
     def test_unknown_channel_is_refused_by_the_parser(self):
-        with patch("sys.argv", ["chat.sh", "--channel", "carrier-pigeon"]), captured():
+        with patch("sys.argv", ["agent-bridge.sh", "--channel", "carrier-pigeon"]), captured():
             with self.assertRaises(SystemExit):
                 cli.main()
 
@@ -230,14 +230,14 @@ class MainTests(unittest.TestCase):
         setup = Mock(return_value=channel)
         with patch.dict(cli.CHANNELS, {"telegram": setup}):
             code, _out, _err = self.run_main(
-                ["Infra", "RemoteBot"], **{"chat.cli.run": {"return_value": 0}})
+                ["Infra", "RemoteBot"], **{"agent_bridge.cli.run": {"return_value": 0}})
         self.assertEqual(code, 0)
         setup.assert_called_once_with("Infra", "RemoteBot", None)
 
     def test_positional_arguments_default_to_none(self):
         setup = Mock(return_value=StubChannel())
         with patch.dict(cli.CHANNELS, {"telegram": setup}):
-            self.run_main([], **{"chat.cli.run": {"return_value": 0}})
+            self.run_main([], **{"agent_bridge.cli.run": {"return_value": 0}})
         setup.assert_called_once_with(None, None, None)
 
     def test_getpass_warnings_become_errors_before_setup_runs(self):
@@ -250,7 +250,7 @@ class MainTests(unittest.TestCase):
             return StubChannel()
 
         with patch.dict(cli.CHANNELS, {"telegram": setup}):
-            self.run_main([], **{"chat.cli.run": {"return_value": 0}})
+            self.run_main([], **{"agent_bridge.cli.run": {"return_value": 0}})
         self.assertTrue(seen["checked"])
 
     def test_interruptions_exit_quietly(self):
@@ -262,7 +262,7 @@ class MainTests(unittest.TestCase):
                 self.assertEqual(err, "")
 
     def test_chat_error_is_displayed_and_fails(self):
-        setup = Mock(side_effect=ChatError("Webhook active. Use a dedicated bot."))
+        setup = Mock(side_effect=BridgeError("Webhook active. Use a dedicated bot."))
         with patch.dict(cli.CHANNELS, {"telegram": setup}):
             code, _out, err = self.run_main([])
         self.assertEqual(code, 1)
@@ -278,5 +278,5 @@ class MainTests(unittest.TestCase):
 
     def test_run_failure_code_is_propagated(self):
         with patch.dict(cli.CHANNELS, {"telegram": Mock(return_value=StubChannel())}):
-            code, _out, _err = self.run_main([], **{"chat.cli.run": {"return_value": 1}})
+            code, _out, _err = self.run_main([], **{"agent_bridge.cli.run": {"return_value": 1}})
         self.assertEqual(code, 1)

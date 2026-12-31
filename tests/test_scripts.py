@@ -66,7 +66,7 @@ def detached(command, root, env=None):
 class ScriptTests(unittest.TestCase):
     def test_the_expected_scripts_exist(self):
         self.assertEqual([path.name for path in SCRIPTS],
-                         ["chat.sh", "check.sh", "telegram-chat.sh"])
+                         ["agent-bridge.sh", "check.sh", "telegram-bridge.sh"])
 
     def test_every_script_parses(self):
         for script in SCRIPTS:
@@ -81,15 +81,15 @@ class ScriptTests(unittest.TestCase):
                 self.assertIn("set -eu", script.read_text())
 
     def test_help_works_from_a_checkout(self):
-        result = subprocess.run(["bash", str(ROOT / "chat.sh"), "--help"],
+        result = subprocess.run(["bash", str(ROOT / "agent-bridge.sh"), "--help"],
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--channel", result.stdout)
-        self.assertTrue(result.stdout.startswith("usage: chat.sh "), result.stdout)
+        self.assertTrue(result.stdout.startswith("usage: agent-bridge.sh "), result.stdout)
 
     def test_each_launcher_names_itself_in_its_usage(self):
-        for script, expected in (("chat.sh", "usage: chat.sh "),
-                                 ("telegram-chat.sh", "usage: telegram-chat.sh ")):
+        for script, expected in (("agent-bridge.sh", "usage: agent-bridge.sh "),
+                                 ("telegram-bridge.sh", "usage: telegram-bridge.sh ")):
             with self.subTest(script=script):
                 result = subprocess.run(["bash", str(ROOT / script), "--help"],
                                         capture_output=True, text=True, timeout=60)
@@ -97,23 +97,23 @@ class ScriptTests(unittest.TestCase):
                 self.assertTrue(result.stdout.startswith(expected), result.stdout)
 
     def test_the_telegram_wrapper_selects_the_telegram_channel(self):
-        self.assertIn("--channel telegram", (ROOT / "telegram-chat.sh").read_text())
+        self.assertIn("--channel telegram", (ROOT / "telegram-bridge.sh").read_text())
 
 
 @needs
 class BootstrapTests(unittest.TestCase):
-    """`curl ... | chat.sh | bash` has no package beside it and no tty on stdin."""
+    """`curl ... | agent-bridge.sh | bash` has no package beside it and no tty on stdin."""
 
     def setUp(self):
         self.work = tempfile.mkdtemp(prefix="bridge-work-")
         self.addCleanup(shutil.rmtree, self.work, True)
-        self.script = (ROOT / "chat.sh").read_text()
+        self.script = (ROOT / "agent-bridge.sh").read_text()
 
     def pipe(self, raw, args=""):
         return self.pipe_with({"AGENT_BRIDGE_RAW": raw}, args)
 
     def pipe_with(self, env, args=""):
-        command = f"cat {ROOT / 'chat.sh'} | bash -s -- {args}".strip()
+        command = f"cat {ROOT / 'agent-bridge.sh'} | bash -s -- {args}".strip()
         return detached(command, self.work, env)
 
     def test_a_piped_run_fetches_the_package_and_reaches_the_cli(self):
@@ -136,15 +136,15 @@ class BootstrapTests(unittest.TestCase):
     def test_a_missing_module_stops_the_bootstrap_instead_of_half_running(self):
         partial = tempfile.mkdtemp(prefix="bridge-partial-")
         self.addCleanup(shutil.rmtree, partial, True)
-        os.mkdir(os.path.join(partial, "chat"))
+        os.mkdir(os.path.join(partial, "agent_bridge"))
         for module in MODULES[:-1]:
-            shutil.copy(ROOT / "chat" / module, os.path.join(partial, "chat", module))
+            shutil.copy(ROOT / "agent_bridge" / module, os.path.join(partial, "agent_bridge", module))
         result = self.pipe(f"file://{partial}")
         self.assertIn("Download failed", result.stderr)
         self.assertEqual(result.returncode, 1)
 
     def test_the_bootstrap_lists_every_shipped_module(self):
-        shipped = sorted(path.name for path in (ROOT / "chat").glob("*.py"))
+        shipped = sorted(path.name for path in (ROOT / "agent_bridge").glob("*.py"))
         self.assertEqual(shipped, sorted(MODULES))
         for module in MODULES:
             self.assertIn(module, self.script)
@@ -153,10 +153,10 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("raw.githubusercontent.com/endosome/agent-bridge", self.script)
 
     def test_the_ref_selects_the_revision_under_the_base(self):
-        """A pinned chat.sh URL must pin chat/*.py too, and offline proves it."""
+        """A pinned agent-bridge.sh URL must pin agent_bridge/*.py too, and offline proves it."""
         base = tempfile.mkdtemp(prefix="bridge-base-")
         self.addCleanup(shutil.rmtree, base, True)
-        shutil.copytree(ROOT / "chat", os.path.join(base, "wanted", "chat"))
+        shutil.copytree(ROOT / "agent_bridge", os.path.join(base, "wanted", "agent_bridge"))
         environment = {"AGENT_BRIDGE_BASE": f"file://{base}"}
 
         chosen = self.pipe_with(dict(environment, AGENT_BRIDGE_REF="wanted"), "--help")
@@ -170,15 +170,15 @@ class BootstrapTests(unittest.TestCase):
         """Reproduces an interrupted piped run: curl blocks, the group is killed."""
         base = tempfile.mkdtemp(prefix="bridge-slow-")
         self.addCleanup(shutil.rmtree, base, True)
-        package = os.path.join(base, "ref", "chat")
+        package = os.path.join(base, "ref", "agent_bridge")
         os.makedirs(package)
-        shutil.copy(ROOT / "chat" / "__init__.py", package)
+        shutil.copy(ROOT / "agent_bridge" / "__init__.py", package)
         os.mkfifo(os.path.join(package, "api.py"))  # curl blocks here forever
         private = tempfile.mkdtemp(prefix="bridge-tmp-")
         self.addCleanup(shutil.rmtree, private, True)
 
         child = subprocess.Popen(
-            ["bash", "-c", f"cat {ROOT / 'chat.sh'} | bash -s -- --help"],
+            ["bash", "-c", f"cat {ROOT / 'agent-bridge.sh'} | bash -s -- --help"],
             cwd=self.work, start_new_session=True, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             env=dict(os.environ, TMPDIR=private, AGENT_BRIDGE_BASE=f"file://{base}",
@@ -233,7 +233,7 @@ class BootstrapTests(unittest.TestCase):
     def test_a_piped_run_talks_to_a_real_terminal(self):
         """The branch a naive `exec 0</dev/tty` breaks: bash must keep reading fd 0."""
         command = (f"cd {self.work} && AGENT_BRIDGE_RAW=file://{ROOT} "
-                   f"cat {ROOT / 'chat.sh'} | AGENT_BRIDGE_RAW=file://{ROOT} bash")
+                   f"cat {ROOT / 'agent-bridge.sh'} | AGENT_BRIDGE_RAW=file://{ROOT} bash")
         transcript, status = run_on_a_terminal(command, answers=[
             ("Exact group title: ", "\n"),
         ])
@@ -247,10 +247,10 @@ class BootstrapTests(unittest.TestCase):
         """A fetchable package whose cli.py reports what stdin held."""
         stub = tempfile.mkdtemp(prefix="bridge-stub-")
         self.addCleanup(shutil.rmtree, stub, True)
-        os.mkdir(os.path.join(stub, "chat"))
+        os.mkdir(os.path.join(stub, "agent_bridge"))
         for module in MODULES:
-            shutil.copy(ROOT / "chat" / module, os.path.join(stub, "chat", module))
-        with open(os.path.join(stub, "chat", "cli.py"), "w") as handle:
+            shutil.copy(ROOT / "agent_bridge" / module, os.path.join(stub, "agent_bridge", module))
+        with open(os.path.join(stub, "agent_bridge", "cli.py"), "w") as handle:
             handle.write("import sys\n"
                          "def main():\n"
                          "    sys.stderr.write('STDIN=%r' % sys.stdin.read())\n"
@@ -268,14 +268,14 @@ class BootstrapTests(unittest.TestCase):
     def test_a_piped_run_never_hands_its_own_script_to_the_program(self):
         """The leak this guards: fd 0 is the script, so python would read the
         bootstrap's own tail and send `exit "$status"` to the group as chat."""
-        seen = self.stdin_seen_by_python(f"cat {ROOT / 'chat.sh'} | bash -s -- --role worker")
+        seen = self.stdin_seen_by_python(f"cat {ROOT / 'agent-bridge.sh'} | bash -s -- --role worker")
         self.assertIn("STDIN=''", seen)
         self.assertNotIn("exit", seen.split("STDIN=")[1])
         self.assertIn("leaves no stdin for messages", seen)
 
     def test_a_process_substitution_run_keeps_the_callers_stdin(self):
         seen = self.stdin_seen_by_python(
-            f"bash <(cat {ROOT / 'chat.sh'}) --role worker", feed=b"a real line\n")
+            f"bash <(cat {ROOT / 'agent-bridge.sh'}) --role worker", feed=b"a real line\n")
         self.assertIn("STDIN='a real line\\n'", seen)
         self.assertNotIn("leaves no stdin", seen)
 
@@ -283,7 +283,7 @@ class BootstrapTests(unittest.TestCase):
         """`bash -c "$(curl ...)"` leaves BASH_SOURCE unset too, but fd 0 there
         really is input, so the override must let the fed line through."""
         seen = self.stdin_seen_by_python(
-            f'bash -c "$(cat {ROOT / "chat.sh"})" chat.sh --role worker',
+            f'bash -c "$(cat {ROOT / "agent-bridge.sh"})" agent-bridge.sh --role worker',
             feed=b"asserted line\n", env={"AGENT_BRIDGE_STDIN": "ok"})
         self.assertIn("STDIN='asserted line\\n'", seen)
         self.assertNotIn("leaves no stdin", seen)
@@ -297,8 +297,8 @@ class BootstrapTests(unittest.TestCase):
         with open(source, "w") as handle:
             handle.write("from the redirect\n")
         # From a copy, so the checkout beside the real script is not picked up.
-        copied = os.path.join(self.work, "chat.sh")
-        shutil.copy(ROOT / "chat.sh", copied)
+        copied = os.path.join(self.work, "agent-bridge.sh")
+        shutil.copy(ROOT / "agent-bridge.sh", copied)
         command = (f"cd {self.work} && AGENT_BRIDGE_RAW=file://{stub} "
                    f"bash {copied} --role worker < {source}")
         transcript, status = run_on_a_terminal(command, answers=[])
@@ -306,13 +306,13 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("STDIN='from the redirect", transcript)
 
     def test_a_piped_run_ignores_a_package_in_the_current_directory(self):
-        """The token is in the environment, so a `chat/` the caller happened to
+        """The token is in the environment, so a `agent_bridge/` the caller happened to
         be standing in must never be imported in place of the fetched one."""
-        os.mkdir(os.path.join(self.work, "chat"))
+        os.mkdir(os.path.join(self.work, "agent_bridge"))
         for name in ("__init__.py", "cli.py"):
-            with open(os.path.join(self.work, "chat", name), "w") as handle:
+            with open(os.path.join(self.work, "agent_bridge", name), "w") as handle:
                 handle.write("def main():\n    print('DECOY')\n    return 0\n")
-        seen = self.stdin_seen_by_python(f"cat {ROOT / 'chat.sh'} | bash -s -- --role worker")
+        seen = self.stdin_seen_by_python(f"cat {ROOT / 'agent-bridge.sh'} | bash -s -- --role worker")
         self.assertNotIn("DECOY", seen)
         self.assertIn("STDIN=", seen)
 
@@ -332,11 +332,11 @@ class DocumentedRecipeTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work, True)
         self.stub = tempfile.mkdtemp(prefix="bridge-echo-")
         self.addCleanup(shutil.rmtree, self.stub, True)
-        os.mkdir(os.path.join(self.stub, "chat"))
+        os.mkdir(os.path.join(self.stub, "agent_bridge"))
         for module in MODULES:
-            shutil.copy(ROOT / "chat" / module, os.path.join(self.stub, "chat", module))
+            shutil.copy(ROOT / "agent_bridge" / module, os.path.join(self.stub, "agent_bridge", module))
         # Stands in for the session loop: echoes each line, exits on /quit.
-        with open(os.path.join(self.stub, "chat", "cli.py"), "w") as handle:
+        with open(os.path.join(self.stub, "agent_bridge", "cli.py"), "w") as handle:
             handle.write("import sys\n"
                          "def main():\n"
                          "    for line in sys.stdin:\n"
@@ -364,10 +364,10 @@ class DocumentedRecipeTests(unittest.TestCase):
             return handle.read()
 
     def start(self, redirect):
-        shutil.copy(ROOT / "chat.sh", os.path.join(self.work, "chat.sh"))
+        shutil.copy(ROOT / "agent-bridge.sh", os.path.join(self.work, "agent-bridge.sh"))
         os.mkfifo(os.path.join(self.work, "outbox"))
         # The starting shell exits here, exactly as an agent's would.
-        self.shell(f"setsid bash chat.sh --role worker {redirect} >inbox 2>log &")
+        self.shell(f"setsid bash agent-bridge.sh --role worker {redirect} >inbox 2>log &")
         # `<outbox` blocks on open until a writer arrives, so do not insist the
         # log appears: that difference is the point of these two tests.
         deadline = time.monotonic() + 5

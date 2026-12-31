@@ -9,8 +9,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from chat.api import BotAPI                                 # noqa: E402
-from chat.core import ChatError                             # noqa: E402
+from agent_bridge.api import BotAPI                                 # noqa: E402
+from agent_bridge.core import BridgeError                             # noqa: E402
 from live import Piped                                      # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -57,7 +57,7 @@ def settings():
 def call(label, api, method, **params):
     try:
         return api.call(method, **params)
-    except ChatError as error:
+    except BridgeError as error:
         raise Preflight(f"Bot {label}: {error}") from None
 
 
@@ -83,7 +83,7 @@ def preflight():
         token = found[f"E2E_TG_TOKEN_{label}"]
         try:
             api = BotAPI(token)
-        except ChatError as error:
+        except BridgeError as error:
             raise Preflight(f"Bot {label}: {error}") from None
         me = call(label, api, "getMe")
         if call(label, api, "getWebhookInfo").get("url"):
@@ -135,7 +135,7 @@ class LiveTelegram(unittest.TestCase):
                if not k.startswith(("AGENT_BRIDGE_", "E2E_TG_"))}
         env["AGENT_BRIDGE_TOKEN"] = me["token"]
         self.pace[which](2)                 # its announcement and one answer
-        side = Piped(["bash", str(ROOT / "chat.sh"), *args], env, self.pace[which])
+        side = Piped(["bash", str(ROOT / "agent-bridge.sh"), *args], env, self.pace[which])
         side.peer = peer["name"]
         self.addCleanup(side.destroy)
         if pinned:

@@ -7,7 +7,7 @@ from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from .core import ChatError, TransientError
+from .core import BridgeError, TransientError
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -18,7 +18,7 @@ class NoRedirect(HTTPRedirectHandler):
 class BotAPI:
     def __init__(self, token: str):
         if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]{20,}", token):
-            raise ChatError("Invalid token format. Copy the full token from BotFather.")
+            raise BridgeError("Invalid token format. Copy the full token from BotFather.")
         self._base = f"https://api.telegram.org/bot{token}/"
         self.clock_offset = 0.0     # Telegram's clock minus this machine's
 
@@ -55,11 +55,11 @@ class BotAPI:
             text = f"{method} failed (HTTP {exc.code}). {hint}"
             if exc.code == 429 or exc.code >= 500:
                 raise TransientError(text, _retry_after(exc)) from None
-            raise ChatError(text) from None
+            raise BridgeError(text) from None
         except (OSError, ValueError, HTTPException):
             raise TransientError(
                 f"{method} failed. Check connectivity and retry.") from None
-        raise ChatError(f"Telegram rejected {method}.")
+        raise BridgeError(f"Telegram rejected {method}.")
 
 
 def _parameters(exc: HTTPError) -> dict:

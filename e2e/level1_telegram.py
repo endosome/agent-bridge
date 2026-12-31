@@ -211,13 +211,13 @@ class Only(Telegram):
 
 
 class Terminal:
-    """chat.sh on a pty of its own, as its controlling terminal."""
+    """agent-bridge.sh on a pty of its own, as its controlling terminal."""
 
     def __init__(self, test, args, env):
         self.controller, child = os.openpty()
         self.seen = ""
         self.process = subprocess.Popen(
-            ["setsid", "--ctty", "bash", str(harness.ROOT / "chat.sh"), *args],
+            ["setsid", "--ctty", "bash", str(harness.ROOT / "agent-bridge.sh"), *args],
             env=env, stdin=child, stdout=child, stderr=child)
         os.close(child)
         test.addCleanup(self.close)

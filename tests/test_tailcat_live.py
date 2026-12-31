@@ -30,7 +30,7 @@ class LiveTailcatTests(unittest.TestCase):
 
     def start(self, env, *args):
         process = subprocess.Popen(
-            ["bash", str(ROOT / "chat.sh"), "--channel", "tailcat", *args],
+            ["bash", str(ROOT / "agent-bridge.sh"), "--channel", "tailcat", *args],
             env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, bufsize=0)
 
