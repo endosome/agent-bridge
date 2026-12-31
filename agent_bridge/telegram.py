@@ -9,7 +9,7 @@ from itertools import chain
 from typing import Iterator, Optional, Tuple
 
 from .api import BotAPI
-from .core import (HUMAN, PEER, Binding, BridgeError, Message, RateLimited,
+from .core import (ACK, ANNOUNCE, HUMAN, PEER, Binding, BridgeError, Message, RateLimited,
                    TransientError, safe)
 
 
@@ -39,7 +39,7 @@ def updates(api: BotAPI, started: Optional[int] = None,
     age cannot be checked.
 
     A failure that may pass is retried here, so the offset survives it. A
-    message is never re-sent the same way: that could repeat an order.
+    message that may have arrived is never re-sent: that could repeat an order.
     """
     born = time.time() if started is None else started
     floor, offset, delay = None, 0, 0
@@ -133,14 +133,18 @@ class Telegram:
         body = f"/msg@{self.peer} {text}"
         if len(body) > 4096:
             raise BridgeError("Message exceeds the Telegram limit including the address.")
-        for attempt in range(RESENDS + 1):
+        # An answer to the peer's role is sent by the listener, which must not
+        # sit waiting here; the peer announces again in any case.
+        answer = text.startswith(ANNOUNCE) and text.endswith(ACK)
+        resends = 0 if answer else RESENDS
+        for attempt in range(resends + 1):
             try:
                 self.api.call("sendMessage", chat_id=int(self.binding.room),
                               text=body, link_preview_options={"is_disabled": True})
                 return
             except RateLimited as error:
                 pause = error.retry_after or 1
-                if attempt == RESENDS or pause > MAX_WAIT:
+                if attempt == resends or pause > MAX_WAIT:
                     raise
                 print(f"{error} Sending again in {pause:g}s.",
                       file=sys.stderr, flush=True)

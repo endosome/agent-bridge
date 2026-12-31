@@ -73,9 +73,9 @@ else
     cat >&2 <<'NOTE'
 Note: piping this script into bash leaves no stdin for messages. To send any,
 either run it from a file descriptor:
-    bash <(curl -fsSL URL/agent-bridge.sh) --role worker --peer-id 42 < your-input
+    bash <(curl --proto '=https' -fsSL URL/agent-bridge.sh) --role worker --peer-id 42 < your-input
 or download it first:
-    dir=$(mktemp -d) && curl -fsSL -o "$dir/agent-bridge.sh" URL/agent-bridge.sh &&
+    dir=$(mktemp -d) && curl --proto '=https' -fsSL -o "$dir/agent-bridge.sh" URL/agent-bridge.sh &&
         bash "$dir/agent-bridge.sh" --role worker --peer-id 42
 NOTE
     exec 3</dev/null

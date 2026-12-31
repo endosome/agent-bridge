@@ -35,6 +35,7 @@ test our own escaping. Everything else is assumed:
 - A bot gets another bot's message only if Bot-to-Bot Communication Mode is on
   for one of them, under the same addressing rule.
 - `date` and the `Date` header come from one clock.
+- A send answered with 429 was not delivered, so sending it again is safe.
 - The status codes and `parameters` for 401, 403, 429, a webhook and a group
   upgrade, and that the upgrade notice reaches the bots.
 

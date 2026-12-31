@@ -329,7 +329,7 @@ works as in "Feeding it messages", and received lines read
   permission or a second poller ends the program.
 - A send Telegram refuses as too fast (429) was not accepted, so it is sent
   again after the wait Telegram asks for: up to 3 times, unless that wait is
-  over a minute. No other failed send is retried, because that could repeat an
+  over a minute. The automatic role answer is not sent again. No other failed send is retried, because that could repeat an
   order; it is reported on stderr and may or may not have arrived: check
   Telegram. No attachments or history synchronization.
 - If the group is upgraded to a supergroup it gets a new ID. The program stops

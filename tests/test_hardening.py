@@ -529,6 +529,13 @@ class ResendTests(unittest.TestCase):
             self.send(RateLimited("429", 61))
         self.assertEqual(self.calls, 1)
 
+    def test_a_role_answer_is_not_repeated(self):
+        api = Mock(call=Mock(side_effect=RateLimited("429", 60)))
+        channel = telegram.Telegram(api, Binding("-10", "42"), iter(()), "Me", "Peer")
+        with self.assertRaises(RateLimited):
+            channel.send(Session("master").announcement(ack=True))
+        self.assertEqual(api.call.call_count, 1)
+
     def test_any_other_failure_is_not_repeated(self):
         with self.assertRaises(TransientError):
             self.send(TransientError("502"), {})
