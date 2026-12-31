@@ -44,8 +44,13 @@ else
     trap 'exit 143' TERM
     root=$tmp
     mkdir -p -- "$root/agent_bridge"
+    # An https download must not be redirected to anything weaker.
+    case $RAW in
+        https://*) proto='--proto =https' ;;
+        *) proto= ;;
+    esac
     for module in $MODULES; do
-        curl -fsSL -o "$root/agent_bridge/$module" "$RAW/agent_bridge/$module" ||
+        curl $proto -fsSL -o "$root/agent_bridge/$module" "$RAW/agent_bridge/$module" ||
             { echo "Download failed: agent_bridge/$module" >&2; exit 1; }
     done
 fi
@@ -70,7 +75,8 @@ Note: piping this script into bash leaves no stdin for messages. To send any,
 either run it from a file descriptor:
     bash <(curl -fsSL URL/agent-bridge.sh) --role worker --peer-id 42 < your-input
 or download it first:
-    curl -fsSL URL/agent-bridge.sh -o agent-bridge.sh && bash agent-bridge.sh --role worker --peer-id 42
+    dir=$(mktemp -d) && curl -fsSL -o "$dir/agent-bridge.sh" URL/agent-bridge.sh &&
+        bash "$dir/agent-bridge.sh" --role worker --peer-id 42
 NOTE
     exec 3</dev/null
 fi
