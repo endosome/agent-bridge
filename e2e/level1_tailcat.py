@@ -36,6 +36,7 @@ class Tailcat(harness.Scenario):
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith("AGENT_BRIDGE_")}
         self.env.update(AGENT_BRIDGE_TAILCAT_BIN=str(binary), FAKE_MEET=str(self.meet),
+                        AGENT_BRIDGE_SEND_LIMIT="600",
                         AGENT_BRIDGE_TAILCAT_ADDR=ADDRESS)
 
     def calls(self):

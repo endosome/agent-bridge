@@ -27,7 +27,7 @@ class Telegram(harness.Scenario):
         self.chat = FAKE.group(*self.bot.values())
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith("AGENT_BRIDGE_")}
-        self.env["SSL_CERT_FILE"] = CA
+        self.env.update(SSL_CERT_FILE=CA, AGENT_BRIDGE_SEND_LIMIT="600")
 
     def command(self, which, role, pinned=True):
         me, peer = self.bot[which], self.bot["b" if which == "a" else "a"]

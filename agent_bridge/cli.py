@@ -8,7 +8,8 @@ import warnings
 from getpass import GetPassWarning
 
 from . import tailcat, telegram
-from .core import ROLES, Channel, BridgeError, Session, incoming, safe
+from .core import (ROLES, SENDS_PER_MINUTE, Channel, BridgeError, RateLimit,
+                   Session, incoming, safe)
 
 # Guided, prompts for what is missing; and direct, prompting for nothing.
 CHANNELS = {"telegram": telegram.setup}
@@ -54,7 +55,7 @@ def _stop_reading(number, frame):
 
 
 def run(channel: Channel, session: Session = None, notes=None,
-        interrupt: bool = False) -> int:
+        interrupt: bool = False, limit: RateLimit = None) -> int:
     """`notes` takes the conversational output. Unattended callers point it at
     stderr so stdout carries nothing but received lines.
 
@@ -97,6 +98,12 @@ def run(channel: Channel, session: Session = None, notes=None,
             if line == "/quit":
                 return 0
             if line.strip():
+                if limit is not None:
+                    if limit.delay():
+                        print(f"Sending is limited to {limit.count} lines a minute, "
+                              "so that two agents cannot flood each other. Waiting.",
+                              file=sys.stderr, flush=True)
+                    limit.wait()
                 try:
                     channel.send(line)
                 except BridgeError as error:
@@ -150,6 +157,11 @@ def main() -> int:
                         default=os.environ.get("AGENT_BRIDGE_ROLE") or None,
                         help="declare this side master or worker; "
                              "labels incoming text, never executes it")
+    parser.add_argument("--send-limit", type=int,
+                        default=os.environ.get("AGENT_BRIDGE_SEND_LIMIT")
+                        or SENDS_PER_MINUTE,
+                        help="typed lines sent per minute before further ones "
+                             "wait; 0 removes the limit")
     parser.add_argument("--room-id", default=os.environ.get("AGENT_BRIDGE_ROOM_ID"),
                         help="numeric chat id; with --peer-id and a token in "
                              f"${TOKEN} the session needs no terminal")
@@ -161,6 +173,9 @@ def main() -> int:
     parser.add_argument("room", nargs="?")
     parser.add_argument("peer", nargs="?")
     args = parser.parse_args()
+    if args.send_limit < 0:
+        parser.error("--send-limit cannot be negative.")
+    limit = RateLimit(args.send_limit) if args.send_limit else None
     direct = args.channel == "tailcat"
     if direct and not (args.listen or args.connect):
         parser.error("--channel tailcat needs --listen or --connect.")
@@ -185,13 +200,15 @@ def main() -> int:
         if direct:
             channel = (tailcat.listen(args.peer_key) if args.listen
                        else tailcat.connect(os.environ.get(ADDRESS)))
-            return run(channel, session, notes=sys.stderr, interrupt=True)
+            return run(channel, session, notes=sys.stderr, interrupt=True,
+                       limit=limit)
         if unattended:
             channel = DIRECT[args.channel](args.room_id, peer,
                                            args.peer_id, token, room)
-            return run(channel, session, notes=sys.stderr, interrupt=True)
+            return run(channel, session, notes=sys.stderr, interrupt=True,
+                       limit=limit)
         return run(CHANNELS[args.channel](room, peer, token), session,
-                   interrupt=True)
+                   interrupt=True, limit=limit)
     except (KeyboardInterrupt, EOFError):
         return 0
     except BridgeError as error:

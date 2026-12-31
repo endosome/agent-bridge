@@ -84,7 +84,8 @@ class LiveTailcat(unittest.TestCase):
     def client(self, key="agent-bridge"):
         return self.side("b", "--connect", "--role", "worker",
                          env=[f"AGENT_BRIDGE_TAILCAT_ADDR={self.address}",
-                              f"AGENT_BRIDGE_TAILCAT_KEY={key}"])
+                              f"AGENT_BRIDGE_TAILCAT_KEY={key}",
+                              "AGENT_BRIDGE_SEND_LIMIT=600"])
 
     def probe(self, sender, receiver, label):
         wanted = f"[peer] {label}hello"

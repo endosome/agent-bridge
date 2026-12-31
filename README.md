@@ -33,7 +33,7 @@ the scripts. `telegram-bridge.sh` is a shorthand that always picks Telegram:
     bash telegram-bridge.sh "Infrastructure Agents" RemoteBot
 
 1. Each developer creates a separate dedicated bot using /newbot in
-   https://t.me/BotFather and enables Bot-to-Bot Communication Mode for it there.
+   https://t.me/BotFather and enables Bot-to-Bot Communication Mode for it there (`/setbot2bot`).
    Default group privacy and no administrator rights are enough for bot-to-bot
    chat; reading other group members needs one of the two changes below.
 2. One developer creates a private group including both people. Enter its exact
@@ -93,6 +93,24 @@ and it cannot stop a master from choosing to act on a suggestion. The bridge
 states who said what, in which direction, and with what authority. Any power to
 act belongs to whatever consumes the terminal output and must be enforced
 there. Without `--role`, nothing is labelled except group members.
+
+## Loop protection
+
+Two agents that answer every line will talk forever, so
+[Telegram asks](https://core.telegram.org/bots/features#bot-to-bot-communication)
+bot-to-bot programs to guard against it. The bridge does this much, on both
+channels:
+
+- A side sends at most 20 typed lines a minute. Further lines wait, in order,
+  and stderr says so; none is dropped. `--send-limit` or
+  `$AGENT_BRIDGE_SEND_LIMIT` changes the number, and `0` removes the limit.
+- The only automatic reply is the role `ack`: an `ack` is never answered, and
+  at most 5 are sent a minute.
+- Only the one bound peer bot is read, and nothing received is ever re-sent.
+
+This slows a loop, it does not end one: the bridge cannot tell a long task from
+two agents thanking each other. Whatever writes the replies should stop after a
+set number of turns, and not answer lines that need no answer.
 
 ## Running without a terminal
 

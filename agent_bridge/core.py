@@ -1,5 +1,7 @@
 """Transport-independent, display-only chat contract."""
 import sys
+import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Iterator, Optional, Protocol
 
@@ -12,6 +14,12 @@ ANNOUNCE = "!role "
 # always answered, or a side that restarts would never learn the peer's role.
 ACK = " ack"
 NO_ROLE = "none"     # announced by a side started without --role
+
+# Loop protection, as Telegram asks of bots that talk to bots. The role answer
+# is the only thing sent without being typed; typed lines are limited too,
+# because two agents answering each other never stop by themselves.
+ACKS_PER_MINUTE = 5
+SENDS_PER_MINUTE = 20      # Telegram's own limit for one bot in one group
 
 # Who sent a message, decided by the adapter from provider-verified identity.
 PEER = "peer"      # the one bot this side is bound to
@@ -65,6 +73,35 @@ class Channel(Protocol):
         ...
 
 
+class RateLimit:
+    """At most `count` events in any `window` seconds."""
+
+    def __init__(self, count: int, window: float = 60.0):
+        self.count, self.window = count, window
+        self._times = deque()
+
+    def delay(self) -> float:
+        """Seconds until another event fits."""
+        now = time.monotonic()
+        while self._times and now - self._times[0] >= self.window:
+            self._times.popleft()
+        if len(self._times) < self.count:
+            return 0.0
+        return self.window - (now - self._times[0])
+
+    def allow(self) -> bool:
+        """Count an event if it fits now."""
+        if self.delay():
+            return False
+        self._times.append(time.monotonic())
+        return True
+
+    def wait(self) -> None:
+        """Sleep until an event fits, then count it."""
+        while not self.allow():
+            time.sleep(self.delay())
+
+
 class Session:
     """The local role, and whatever role the peer has announced.
 
@@ -81,6 +118,7 @@ class Session:
         self.role = role
         self.peer: Optional[str] = None
         self.reply_due = False
+        self.acks = RateLimit(ACKS_PER_MINUTE)
 
     def announcement(self, ack: bool = False) -> str:
         # A side without a role says so too: otherwise a peer that restarts
@@ -155,6 +193,10 @@ def incoming(channel: Channel, session: Optional[Session] = None) -> Iterator[st
                 and session.absorb(message)):
             if session.reply_due:
                 session.reply_due = False
+                if not session.acks.allow():
+                    print("Too many role announcements from the peer; not "
+                          "answering this one.", file=sys.stderr, flush=True)
+                    continue
                 try:
                     channel.send(session.announcement(ack=True))
                 except BridgeError as error:

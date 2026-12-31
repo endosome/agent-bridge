@@ -16,7 +16,8 @@ from urllib.error import HTTPError, URLError
 
 from agent_bridge import cli, tailcat, telegram
 from agent_bridge.api import BotAPI
-from agent_bridge.core import Binding, BridgeError, Message, Session, TransientError
+from agent_bridge.core import (Binding, BridgeError, Message, RateLimit, Session,
+                               TransientError, incoming)
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = 1_800_000_000
@@ -384,6 +385,47 @@ class ExitPrintTests(unittest.TestCase):
                 patch.object(sys, "stdout", Mock(write=write)):
             self.assertEqual(cli.run(channel, notes=io.StringIO()), 0)
         self.assertLess(time.monotonic() - began, 5)
+
+
+class LoopProtectionTests(unittest.TestCase):
+    def test_the_limit_opens_again_after_the_window(self):
+        with patch("time.monotonic", return_value=100.0) as clock:
+            limit = RateLimit(2, window=10)
+            self.assertEqual([limit.allow(), limit.allow(), limit.allow()],
+                             [True, True, False])
+            self.assertEqual(limit.delay(), 10)
+            clock.return_value = 110.0
+            self.assertTrue(limit.allow())
+
+    def test_a_typed_line_over_the_limit_waits_and_is_still_sent(self):
+        channel = Mock(binding=Binding("r", "p"))
+        stop = threading.Event()
+        self.addCleanup(stop.set)
+        channel.receive.side_effect = lambda: iter(lambda: stop.wait(30) or None, None)
+        began, err = time.monotonic(), io.StringIO()
+        with patch("builtins.input", side_effect=["one", "two", "/quit"]), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(cli.run(channel, notes=io.StringIO(),
+                                     limit=RateLimit(1, window=0.3)), 0)
+        self.assertGreaterEqual(time.monotonic() - began, 0.3)
+        self.assertEqual([c.args[0] for c in channel.send.call_args_list],
+                         ["one", "two"])
+        self.assertIn("Waiting.", err.getvalue())
+
+    def test_a_flood_of_announcements_gets_a_few_answers(self):
+        channel = Mock(binding=Binding("r", "p"))
+        channel.receive.return_value = [Message("r", "p", "!role master")] * 50
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            list(incoming(channel, Session("worker")))
+        self.assertEqual(channel.send.call_count, 5)
+        self.assertIn("Too many role announcements", err.getvalue())
+
+    def test_a_negative_limit_is_refused(self):
+        with patch.object(sys, "argv", ["agent-bridge", "--send-limit", "-1"]), \
+                contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit):
+            cli.main()
 
 
 class TextTests(unittest.TestCase):
