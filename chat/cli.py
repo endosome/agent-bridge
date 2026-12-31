@@ -1,6 +1,7 @@
 """Interactive channel selection and terminal lifecycle."""
 import argparse
 import os
+import signal
 import sys
 import threading
 import warnings
@@ -21,7 +22,7 @@ ADDRESS = "AGENT_BRIDGE_TAILCAT_ADDR"
 
 
 def listen(channel: Channel, stopped: threading.Event,
-           session: Session = None) -> None:
+           session: Session = None, on_stop=None) -> None:
     try:
         for line in incoming(channel, session):
             print(line, flush=True)
@@ -33,40 +34,92 @@ def listen(channel: Channel, stopped: threading.Event,
               file=sys.stderr)
     finally:
         stopped.set()
-        print("Listener stopped. Press Enter to exit.", file=sys.stderr)
+        print("Listener stopped.", file=sys.stderr, flush=True)
+        if on_stop is not None:
+            on_stop()
 
 
-def run(channel: Channel, session: Session = None, notes=None) -> int:
+class _ListenerStopped(Exception):
+    pass
+
+
+def _stop_reading(number, frame):
+    raise _ListenerStopped
+
+
+def run(channel: Channel, session: Session = None, notes=None,
+        interrupt: bool = False) -> int:
     """`notes` takes the conversational output. Unattended callers point it at
-    stderr so stdout carries nothing but received lines."""
+    stderr so stdout carries nothing but received lines.
+
+    With `interrupt`, a listener that stops ends the program at once rather
+    than when the next line is typed: a session fed by a fifo would otherwise
+    sit deaf, and lose that line. Only the main thread may ask for it."""
     notes = sys.stdout if notes is None else notes
-    stopped = threading.Event()
-    threading.Thread(target=listen, args=(channel, stopped, session),
-                     daemon=True).start()
-    if session is not None:
-        print(session.summary(), file=notes, flush=True)
-        if session.announcement() is not None:
+    stopped, finished = threading.Event(), threading.Event()
+    wake = None
+    if interrupt:
+        # Not SIGINT: a background job of a script starts with it ignored.
+        previous = signal.signal(signal.SIGUSR1, _stop_reading)
+        main_thread = threading.get_ident()
+
+        def wake():
+            # Repeated, in case one lands just before input() starts to block.
+            while not finished.is_set():
+                signal.pthread_kill(main_thread, signal.SIGUSR1)
+                finished.wait(0.5)
+
+    try:
+        if session is not None:
+            print(session.summary(), file=notes, flush=True)
             try:
                 channel.send(session.announcement())
             except ChatError as error:
                 print(error, file=sys.stderr)
-    print("Paired. Send a test line each way. /quit exits. Messages are display-only.",
-          file=notes, flush=True)
-    while not stopped.is_set():
-        line = input()
-        if stopped.is_set():
-            break
-        if line == "/quit":
-            return 0
-        if line.strip():
-            try:
-                channel.send(line)
-            except ChatError as error:
-                print(error, file=sys.stderr)
-    return 1
+        # Only now: a listener that fails at once must not cut off the
+        # opening announcement. Replies wait in the stream meanwhile.
+        threading.Thread(target=listen, args=(channel, stopped, session, wake),
+                         daemon=True).start()
+        print("Paired. Send a test line each way. /quit exits. Messages are "
+              "display-only.", file=notes, flush=True)
+        while not stopped.is_set():
+            line = input().rstrip("\r")
+            if stopped.is_set():
+                break
+            if line == "/quit":
+                return 0
+            if line.strip():
+                try:
+                    channel.send(line)
+                except ChatError as error:
+                    print(error, file=sys.stderr)
+        return 1
+    except _ListenerStopped:
+        return 1
+    finally:
+        finished.set()
+        if interrupt:
+            # After a wake-up one more signal may be on its way, and the
+            # default action would kill us during cleanup: keep ignoring it.
+            signal.signal(signal.SIGUSR1,
+                          signal.SIG_IGN if stopped.is_set()
+                          else previous or signal.SIG_DFL)
+
+
+def _tolerate_bad_text() -> None:
+    """One stray byte on stdin, or one emoji on a narrow locale, must not end
+    the session."""
+    for stream, errors in ((sys.stdin, "replace"),
+                           (sys.stdout, "backslashreplace"),
+                           (sys.stderr, "backslashreplace")):
+        try:
+            stream.reconfigure(errors=errors)
+        except (AttributeError, ValueError, OSError):
+            pass
 
 
 def main() -> int:
+    _tolerate_bad_text()
     # python3 -c leaves argv[0] as "-c", so the launcher names itself instead.
     prog = safe(os.environ.get("AGENT_BRIDGE_PROG") or "chat.sh")[:32]
     parser = argparse.ArgumentParser(prog=prog, description="Guided peer chat")
@@ -119,12 +172,13 @@ def main() -> int:
         if direct:
             channel = (tailcat.listen(args.peer_key) if args.listen
                        else tailcat.connect(os.environ.get(ADDRESS)))
-            return run(channel, session, notes=sys.stderr)
+            return run(channel, session, notes=sys.stderr, interrupt=True)
         if unattended:
             channel = DIRECT[args.channel](args.room_id, peer,
                                            args.peer_id, token, room)
-            return run(channel, session, notes=sys.stderr)
-        return run(CHANNELS[args.channel](room, peer, token), session)
+            return run(channel, session, notes=sys.stderr, interrupt=True)
+        return run(CHANNELS[args.channel](room, peer, token), session,
+                   interrupt=True)
     except (KeyboardInterrupt, EOFError):
         return 0
     except ChatError as error:

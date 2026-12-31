@@ -30,6 +30,7 @@ BEAT = 5.0           # seconds between heartbeats
 SILENCE = 20.0       # seconds without a byte before a connection is dead
 RETRY = 2.0          # seconds before dialling again
 QUICK = 10.0         # a tailcat that fails this soon will not succeed on retry
+BACKLOG = 1000       # lines held for a slow reader before the peer has to wait
 DRAIN = 1.0          # seconds tailcat gets to forward the last line before it stops
 
 
@@ -41,16 +42,20 @@ class Tailcat:
         self.connected = threading.Event()
         self.closed = threading.Event()
         self.error: Optional[ChatError] = None
-        self._inbox = queue.Queue()
-        self._lock = threading.Lock()
+        self._inbox = queue.Queue(BACKLOG)
+        self._lock = threading.Lock()          # which socket is current
+        self._writing = threading.Lock()       # one line on the wire at a time
         self._sock: Optional[socket.socket] = None
         threading.Thread(target=self._beat, daemon=True).start()
 
     def receive(self) -> Iterator[Message]:
         while True:
-            item = self._inbox.get()
-            if isinstance(item, ChatError):
-                raise item
+            try:
+                item = self._inbox.get(timeout=0.5)
+            except queue.Empty:
+                if self.error:
+                    raise self.error
+                continue
             yield Message(ROOM, SENDER, item, PEER)
 
     def send(self, text: str) -> None:
@@ -60,8 +65,7 @@ class Tailcat:
             raise ChatError("Not connected to the peer. The line was not sent.")
 
     def fail(self, reason: str) -> None:
-        self.error = ChatError(reason)
-        self._inbox.put(self.error)
+        self.error = ChatError(reason)      # raised once the backlog is read
 
     def close(self) -> None:
         if not self.closed.is_set() and self.connected.is_set():
@@ -102,8 +106,16 @@ class Tailcat:
                 return
             self.connected.set()                # the peer is really there
         text = line.decode("utf-8", "replace")
-        if text and len(text) <= LIMIT:
-            self._inbox.put(text)
+        if not text or len(text) > LIMIT:
+            return
+        # Not reading on makes the peer's sends wait, instead of this side
+        # holding everything it is sent.
+        while not self.closed.is_set() and sock is self._sock:
+            try:
+                self._inbox.put(text, timeout=0.5)
+                return
+            except queue.Full:
+                pass
 
     def _drop(self, sock: Optional[socket.socket]) -> None:
         if sock is None:
@@ -120,12 +132,24 @@ class Tailcat:
 
     def _write(self, text: str) -> bool:
         data = text.encode("utf-8", "replace") + b"\n"
-        with self._lock:
-            if self._sock is None:
+        # Never hold `_lock` here: the reader needs it, and two sides each
+        # blocked sending while neither reads would deadlock.
+        with self._writing:
+            with self._lock:
+                sock = self._sock
+            if sock is None:
                 return False
             try:
-                self._sock.sendall(data)
+                sock.sendall(data)
             except OSError:
+                # Part of the line may be out. Send nothing more on this
+                # connection, so no later newline can turn the fragment into a
+                # whole message. Keep reading: what the peer already sent,
+                # perhaps its last words before leaving, must not be lost.
+                try:
+                    sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
                 return False
         return True
 

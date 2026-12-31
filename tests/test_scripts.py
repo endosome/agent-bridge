@@ -188,8 +188,25 @@ class BootstrapTests(unittest.TestCase):
         created = self.wait_for(lambda: list(pathlib.Path(private).glob("agent-bridge.*")))
         self.assertTrue(created, "the bootstrap never created a package directory")
 
-        os.killpg(os.getpgid(child.pid), signal.SIGTERM)
+        group = os.getpgid(child.pid)
+
+        def emptied():
+            try:
+                os.killpg(group, 0)
+            except ProcessLookupError:
+                return True
+            return False
+
+        def end_group():
+            if not emptied():
+                os.killpg(group, signal.SIGKILL)
+
+        self.addCleanup(end_group)
+        time.sleep(0.5)                 # let curl reach the fifo
+        os.killpg(group, signal.SIGTERM)
         child.wait(timeout=30)
+        self.assertTrue(self.wait_for(emptied),
+                        "something kept running after SIGTERM")
         self.assertTrue(self.wait_for(
             lambda: not list(pathlib.Path(private).glob("agent-bridge.*"))),
             "the temporary package directory survived SIGTERM")

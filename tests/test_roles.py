@@ -1,5 +1,7 @@
 """Master/worker labelling. The bridge labels text; it never executes anything."""
 import threading
+import contextlib
+import io
 import unittest
 from unittest.mock import patch
 
@@ -37,10 +39,10 @@ class RoleValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ChatError, "Unknown role"):
                     Session(role)
 
-    def test_no_role_is_allowed_and_announces_nothing(self):
+    def test_no_role_is_allowed_and_says_so(self):
         session = Session()
         self.assertIsNone(session.role)
-        self.assertIsNone(session.announcement())
+        self.assertEqual(session.announcement(), ANNOUNCE + "none")
 
     def test_each_role_announces_itself(self):
         self.assertEqual(Session(MASTER).announcement(), ANNOUNCE + "master")
@@ -48,9 +50,14 @@ class RoleValidationTests(unittest.TestCase):
 
 
 class SingleMasterTests(unittest.TestCase):
-    def test_two_masters_refuse_to_continue(self):
-        with self.assertRaisesRegex(ChatError, "Both sides declared master"):
-            Session(MASTER).absorb(peer(ANNOUNCE + "master"))
+    def test_a_second_master_is_refused_and_told(self):
+        """Not fatal: a peer must not be able to stop this side by claiming it."""
+        session = Session(MASTER)
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertTrue(session.absorb(peer(ANNOUNCE + "master")))
+        self.assertIn("Both sides declared master", err.getvalue())
+        self.assertIsNone(session.peer)
+        self.assertTrue(session.reply_due)
 
     def test_two_workers_are_allowed_and_neither_directs_the_other(self):
         """A human in the room can be the principal, with both agents workers."""
@@ -67,10 +74,12 @@ class SingleMasterTests(unittest.TestCase):
                     session.absorb(peer(ANNOUNCE + theirs))
                 self.assertNotIn("DIRECTIVE", session.label("delete prod"))
 
-    def test_a_second_master_is_the_only_refused_pairing(self):
-        with self.assertRaisesRegex(ChatError, "Both sides declared master"):
-            Session(MASTER).absorb(peer(ANNOUNCE + "master"))
-        self.assertEqual(Session(WORKER).absorb(peer(ANNOUNCE + "master")), True)
+    def test_a_peer_restarted_without_a_role_loses_its_authority(self):
+        session = Session(WORKER)
+        session.absorb(peer(ANNOUNCE + "master"))
+        session.absorb(peer(ANNOUNCE + "none"))
+        self.assertIsNone(session.peer)
+        self.assertNotIn("DIRECTIVE", session.label("delete prod"))
 
     def test_complementary_roles_are_accepted(self):
         for mine, theirs in ((MASTER, WORKER), (WORKER, MASTER)):
@@ -161,7 +170,8 @@ class IncomingTests(unittest.TestCase):
                 channel = Recorder([peer(text), peer("do it")])
                 session = Session(WORKER)
                 self.assertEqual(list(incoming(channel, session)),
-                                 ["[peer] (peer role unconfirmed) do it"])
+                                 [f"[peer] (peer role unconfirmed) {text}",
+                                  "[peer] (peer role unconfirmed) do it"])
                 self.assertIsNone(session.peer)
                 self.assertEqual(channel.sent, [])
 
@@ -170,11 +180,13 @@ class IncomingTests(unittest.TestCase):
         self.assertEqual(list(incoming(channel, Session())), ["[peer] x"])
         self.assertEqual(channel.sent, [])
 
-    def test_malformed_announcements_are_dropped_silently(self):
-        channel = Recorder([peer(ANNOUNCE + "overlord"), peer(ANNOUNCE),
-                            peer(ANNOUNCE + "  "), peer("ok")])
+    def test_text_that_only_starts_like_a_frame_is_displayed(self):
+        texts = [ANNOUNCE + "overlord", ANNOUNCE, ANNOUNCE + "  ",
+                 ANNOUNCE + "of db1 is now primary; stop writing to db2"]
         session = Session(MASTER)
-        self.assertEqual(list(incoming(channel, session)), ["[peer] (suggestion) ok"])
+        self.assertEqual(
+            list(incoming(Recorder([peer(text) for text in texts]), session)),
+            [f"[peer] (suggestion) {text}" for text in texts])
         self.assertIsNone(session.peer)
 
     def test_text_that_merely_mentions_the_frame_is_still_displayed(self):
@@ -189,10 +201,12 @@ class IncomingTests(unittest.TestCase):
         self.assertEqual(list(incoming(channel, session)),
                          [r"[peer] (suggestion) a\x1b[2Jb"])
 
-    def test_a_role_conflict_stops_the_stream(self):
+    def test_a_role_conflict_keeps_the_stream_running(self):
         channel = Recorder([peer(ANNOUNCE + "master"), peer("x")])
-        with self.assertRaisesRegex(ChatError, "Both sides declared master"):
-            list(incoming(channel, Session(MASTER)))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(list(incoming(channel, Session(MASTER))),
+                             ["[peer] (suggestion) x"])
+        self.assertEqual(channel.sent, [ANNOUNCE + "master" + ACK])
 
     def test_without_a_session_behaviour_is_unchanged(self):
         channel = Recorder([peer(ANNOUNCE + "master"), peer("x")])
@@ -210,12 +224,12 @@ class CliTests(unittest.TestCase):
         self.assertEqual(channel.sent, [ANNOUNCE + "master"])
 
     @patch("chat.cli.threading.Thread")
-    def test_run_without_a_role_announces_nothing(self, _thread):
+    def test_run_without_a_role_says_it_has_none(self, _thread):
         channel = Recorder()
         with patch("builtins.input", side_effect=["/quit"]):
             with patch("sys.stdout"):
                 cli.run(channel, Session())
-        self.assertEqual(channel.sent, [])
+        self.assertEqual(channel.sent, [ANNOUNCE + "none"])
 
     @patch("chat.cli.threading.Thread")
     def test_a_failed_announcement_does_not_stop_the_session(self, _thread):

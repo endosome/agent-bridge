@@ -9,32 +9,68 @@ from itertools import chain
 from typing import Iterator, Optional, Tuple
 
 from .api import BotAPI
-from .core import HUMAN, PEER, Binding, ChatError, Message, safe
+from .core import (HUMAN, PEER, Binding, ChatError, Message, TransientError,
+                   safe)
 
 
-def updates(api: BotAPI, started: Optional[int] = None) -> Iterator[dict]:
-    """Group text messages, newest first seen.
+# Telegram's own clock is used for staleness. The margin lets a side that is
+# waiting to learn the group hear a peer that announced just before it started;
+# a side that already knows its group needs only enough for rounding.
+SKEW = 60
+PINNED_SKEW = 5
+MAX_BACKOFF = 30
+
+
+def clock_offset(api: BotAPI) -> float:
+    ahead = getattr(api, "clock_offset", 0.0)
+    return ahead if isinstance(ahead, float) else 0.0
+
+
+def updates(api: BotAPI, started: Optional[int] = None,
+            margin: int = SKEW) -> Iterator[dict]:
+    """Group text messages, oldest first.
 
     Polling starts at offset 0 and Telegram keeps updates for 24 hours, so a
     restarted side would otherwise replay a day of queued traffic and print
     yesterday's orders as if they had just arrived. Anything older than this
-    process, less a minute for clock skew, is dropped; an undated message is
-    too, since its age cannot be checked.
+    process, less the margin, is dropped; an undated message is too, since its
+    age cannot be checked.
+
+    A failure that may pass is retried here, so the offset survives it. A
+    message is never re-sent the same way: that could repeat an order.
     """
-    floor = (int(time.time()) if started is None else started) - SKEW
-    offset = 0
+    born = time.time() if started is None else started
+    floor, offset, delay = None, 0, 0
     while True:
-        batch = api.call("getUpdates", offset=offset, timeout=25,
-                         allowed_updates=["message"])
+        try:
+            batch = api.call("getUpdates", offset=offset, timeout=25,
+                             allowed_updates=["message"])
+        except TransientError as error:
+            delay = min(delay * 2 or 1, MAX_BACKOFF)
+            print(f"{error} Retrying.", file=sys.stderr, flush=True)
+            time.sleep(max(delay, error.retry_after))
+            continue
+        delay = 0
+        if floor is None:
+            # Telegram dates messages by its clock, which may not be ours.
+            floor = int(born + clock_offset(api)) - margin
+        stale = 0
         for update in batch:
             offset = update["update_id"] + 1
             msg = update.get("message", {})
             if msg.get("chat", {}).get("type") not in ("group", "supergroup"):
                 continue
             if int(msg.get("date") or 0) < floor:
+                stale += 1
                 continue
-            if "text" in msg and "sender_chat" not in msg and "from" in msg:
+            if "migrate_to_chat_id" in msg:
+                # No text and maybe no usable sender, but receive() must see it.
+                yield {**msg, "text": "", "from": msg.get("from", {})}
+            elif "text" in msg and "sender_chat" not in msg and "from" in msg:
                 yield msg
+        if stale:
+            print(f"Skipped {stale} group message(s) sent before this side "
+                  "started.", file=sys.stderr, flush=True)
 
 
 def pair(stream: Iterator[dict], title: str, name: str) -> str:
@@ -71,6 +107,11 @@ class Telegram:
         for msg in self.stream:
             sender = msg["from"]
             room, text = str(msg["chat"]["id"]), msg["text"]
+            if "migrate_to_chat_id" in msg and room == self.binding.room:
+                raise ChatError(
+                    "The group became a supergroup and has a new id: "
+                    f"{int(msg['migrate_to_chat_id'])}. Restart with "
+                    "--room-id set to it, on both sides.")
             addressed = text[:len(prefix)].lower() == prefix.lower()
             body = text[len(prefix):] if addressed else text
             if sender.get("is_bot") is True:
@@ -115,11 +156,6 @@ def checked_id(me: dict, peer_id: str) -> str:
     if not re.fullmatch(r"[1-9][0-9]{0,19}", peer_id) or peer_id == str(me["id"]):
         raise ChatError("Invalid or local bot ID.")
     return peer_id
-
-
-# Telegram's own clock is used for staleness; allow for modest clock skew so a
-# fast machine does not reject every live message.
-SKEW = 60
 
 
 def adopt(stream: Iterator[dict], peer_id: str, username: str,
@@ -169,7 +205,8 @@ def connect(room_id: Optional[str], peer: Optional[str], peer_id: str,
     room_id = (room_id or "").strip() or None
     if room_id is not None and not re.fullmatch(r"-?[1-9][0-9]{0,19}", room_id):
         raise ChatError("Invalid group ID. Use the numeric chat id, e.g. -1001234567890.")
-    stream = updates(api)
+    pinned = room_id is not None and bool(peer)
+    stream = updates(api, margin=PINNED_SKEW if pinned else SKEW)
     if room_id is None or not peer:
         wanted = "the group id" if room_id is None else ""
         wanted = " and ".join(filter(None, [wanted, "" if peer else "its username"]))
@@ -177,7 +214,8 @@ def connect(room_id: Optional[str], peer: Optional[str], peer_id: str,
               f"/msg@{safe(me['username'])} line, to learn {wanted}. Ctrl+C cancels.",
               file=sys.stderr, flush=True)
         found_room, found_name, first = adopt(
-            stream, peer_id, me["username"], room_id, title)
+            stream, peer_id, me["username"], room_id, title,
+            started=int(time.time() + clock_offset(api)))
         room_id = room_id or found_room
         peer = peer or found_name
         # Hand the binding message back, or the peer's first line is lost.

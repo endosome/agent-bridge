@@ -31,7 +31,10 @@ else
     command -v curl >/dev/null 2>&1 || { echo "curl is required to bootstrap." >&2; exit 1; }
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/agent-bridge.XXXXXX")
     # Clean up on Ctrl+C and on a dropped terminal too, not only on a clean exit.
-    trap 'rm -rf -- "'"$tmp"'"' EXIT HUP INT TERM
+    trap 'rm -rf -- "'"$tmp"'"' EXIT INT
+    # A trap that does not exit would carry on downloading after being told to stop.
+    trap 'exit 129' HUP
+    trap 'exit 143' TERM
     root=$tmp
     mkdir -p -- "$root/chat"
     for module in $MODULES; do

@@ -11,6 +11,7 @@ ANNOUNCE = "!role "
 # exchange cannot loop. Only replies are suppressed: a fresh announcement is
 # always answered, or a side that restarts would never learn the peer's role.
 ACK = " ack"
+NO_ROLE = "none"     # announced by a side started without --role
 
 # Who sent a message, decided by the adapter from provider-verified identity.
 PEER = "peer"      # the one bot this side is bound to
@@ -19,6 +20,14 @@ HUMAN = "human"    # any human member of the room
 
 class ChatError(Exception):
     """A message safe to display without leaking credentials."""
+
+
+class TransientError(ChatError):
+    """A failure that may well not happen again, so polling can retry it."""
+
+    def __init__(self, text: str, retry_after: float = 0):
+        super().__init__(text)
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -73,10 +82,10 @@ class Session:
         self.peer: Optional[str] = None
         self.reply_due = False
 
-    def announcement(self, ack: bool = False) -> Optional[str]:
-        if self.role is None:
-            return None
-        return ANNOUNCE + self.role + (ACK if ack else "")
+    def announcement(self, ack: bool = False) -> str:
+        # A side without a role says so too: otherwise a peer that restarts
+        # without one would leave its old authority behind on the other side.
+        return ANNOUNCE + (self.role or NO_ROLE) + (ACK if ack else "")
 
     def absorb(self, message: "Message") -> bool:
         """Consume a peer role announcement. True means: do not display it."""
@@ -84,15 +93,17 @@ class Session:
             return False
         words = message.text[len(ANNOUNCE):].lower().split()
         answered = len(words) == 2 and words[1] == ACK.strip()
-        if not words or (len(words) > 1 and not answered):
-            return True
-        claimed = words[0]
-        if claimed not in ROLES:
-            return True
+        # Only the exact frames are protocol. Anything else that happens to
+        # start the same way is somebody's message and must be displayed.
+        if (not words or words[0] not in (*ROLES, NO_ROLE)
+                or (len(words) > 1 and not answered)):
+            return False
+        claimed = words[0] if words[0] in ROLES else None
         if claimed == MASTER and self.role == MASTER:
-            raise ChatError(
-                "Both sides declared master. Exactly one master is allowed: "
-                "restart one side as worker.")
+            # Refused, not fatal: a peer must not be able to stop this side.
+            print("Both sides declared master; neither can order the other. "
+                  "Restart one side as worker.", file=sys.stderr, flush=True)
+            claimed = None
         self.peer = claimed
         # Answer a fresh announcement every time, so a peer that restarts
         # relearns this side's role; never answer an answer.

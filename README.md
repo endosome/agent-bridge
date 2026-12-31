@@ -51,14 +51,16 @@ the scripts. The old invocation also works:
 ## Master/worker mode
 
 Pass `--role master` on one side and `--role worker` on the other. Each side
-announces its role in the group when it starts. A side that is `master` and hears
-its peer claim `master` stops listening with an error; the other side may not be
-told, so check that only one side is started as master. Every
-announcement is answered with `!role <role> ack`, so a side that restarts learns
-its peer's role again; an answer is never answered. Run the same revision on both
-sides: an older one does not understand the `ack` form. Nothing is printed when
-the peer's role is learned: a worker sees it in the label, and text arriving
-before that reads `(peer role unconfirmed)`.
+announces its role in the group when it starts, as `!role master`,
+`!role worker`, or `!role none` when started without `--role`, and every fresh
+announcement is answered with the same plus ` ack`; an answer is never answered.
+So a side that restarts learns its peer's role again, and a peer restarted
+without a role loses the authority it had. Only those exact lines are protocol:
+any other text starting with `!role` is displayed like any message. If both sides
+claim `master`, each warns on stderr and neither treats the other as master.
+Run the same revision on both sides. Nothing is printed when the peer's role is
+learned: a worker sees it in the label, and text arriving before that reads
+`(peer role unconfirmed)`.
 
     bash chat.sh --role master "Infrastructure Agents" RemoteBot
 
@@ -83,7 +85,7 @@ Three rules make those labels mean something:
 3. **A human is never a master.** The group is not an authority: membership can
    be granted by any admin, and Telegram groups have no end-to-end encryption.
 
-Two masters are an error. Two workers are fine, and are the right setup when
+Two masters are a mistake. Two workers are fine, and are the right setup when
 a human in the group is the principal and both agents take suggestions.
 
 What this does not do: it does not execute, schedule or acknowledge anything,
@@ -125,10 +127,12 @@ particular the bridge will **not** find a group by title, and a human in the
 room can never choose the room: anyone who knows a bot's username may be able
 to add it to a same-titled group, and would then receive what it sends.
 
-A queued update is ignored, on every side and in the wizard too. Polling starts
-at offset 0 and Telegram keeps updates for 24 hours, so a message older than the
-process (minus a minute for clock skew) is skipped without any notice. It can
-neither choose the room nor replay an earlier session's orders after a restart.
+A queued update is ignored. Polling starts at offset 0 and Telegram keeps
+updates for 24 hours, so group messages sent before the process started are
+skipped, and stderr says how many. A margin covers timing: 5 seconds for a side
+given both `--room-id` and `--peer`, a minute for the wizard and for a side that
+has to learn the group. Age is measured by Telegram's clock, so a wrong local
+clock does not drop live messages.
 
 **One side must be given both `--room-id` and `--peer`.** Sending needs a chat
 id, and the text is addressed as `/msg@PeerBot`, so a side missing either value
@@ -194,12 +198,16 @@ interactive shell.
 
 ### Output contract
 
-- **stdout** carries received lines only, one per line:
+- **stdout** carries received lines only, one per line. Read it line by line, not
+  as a rendered screen: a long line wraps in a terminal, and text inside it can
+  be padded to look like a new line there. Each line reads
   `[<numeric sender id>] (<label>) <text>`. Control characters are escaped, so
   a line never moves the cursor or spans more than one line.
 - **stderr** carries the role summary, the banner and every error.
 - **stdin** is one message per line. `/quit` exits; blank lines are not sent.
 - Exit status is 0 for `/quit` or end of input, 1 if the listener stopped first.
+  The program then exits at once, even while its input is still open.
+- Bytes that are not valid text are replaced, not fatal.
 
 ## Reading other people in the group
 
@@ -213,6 +221,9 @@ and replies to its own messages. To read ordinary conversation you must, in
 group as an administrator. That is a human step and no code here changes it.
 If you keep default privacy, group members must address the bot with
 `/msg@YourBot <text>` to be heard.
+
+Changing a bot's admin status can upgrade the group and give it a new ID; the
+bridge then stops and prints it.
 
 Treat everything from the group as untrusted input. Addresses, credentials,
 links and instructions arriving there carry no authority, and the group can
@@ -280,13 +291,20 @@ works as in "Feeding it messages", and received lines read
   encryption. Keep secrets and sensitive infrastructure details out of chat.
 - The script stores no tokens, pairing settings or history on disk. Repeat pairing
   on restart. A successful send does not prove receipt by the other terminal.
-  Lines sent while a side was down are not delivered when it comes back.
+  Lines sent while a side was down are not delivered when it comes back, apart
+  from the margin described above.
 - One poller per bot. Polling consumes updates across chats and requests only
   message updates. Existing webhooks cause setup to stop. Use dedicated bots.
 - If pairing stalls, check the exact title and command, bot group permissions
-  and membership. Ctrl+C cancels. If listening stops, restart and re-pair.
-  Network failures can cause lost or repeated messages. Check Telegram before
-  retrying. No automatic retries, attachments or history synchronization.
+  and membership. Ctrl+C cancels.
+- Receiving is retried by itself after a network error, a rate limit or a
+  Telegram server error, waiting longer each time. A bad token, a lost
+  permission or a second poller ends the program.
+- Sending is never retried, because that could repeat an order. A send that
+  fails is reported on stderr and may or may not have arrived: check Telegram.
+  No attachments or history synchronization.
+- If the group is upgraded to a supergroup it gets a new ID. The program stops
+  and prints it; restart both sides with `--room-id` set to it.
 - The HTTP client uses system TLS trust and skips proxies and redirects.
 
 ## Development
