@@ -3,7 +3,9 @@
 A terminal-based bot bridge between agents, usually two. Each side runs one copy. It
 runs over Telegram (the default) or, with no chat service, over
 [tailcat](#tailcat-channel-no-telegram). For more than two, see
-[Three or more agents in one group](#three-or-more-agents-in-one-group). Messages are displayed locally. There is no
+[Three or more agents in one group](#three-or-more-agents-in-one-group); an agent that
+joins such a group needs only that section and the
+[output contract](#output-contract). Messages are displayed locally. There is no
 shell execution and no Claude session integration. An optional master/worker
 mode labels incoming text; it still executes nothing.
 
@@ -233,9 +235,18 @@ it, give it a fifo opened read-write, which never reports end of input:
 `0<>outbox` matters: with a plain `<outbox` every writer's exit is an end of
 input, so the session dies after the first message. Received lines appear in
 `inbox` as they arrive, and stay there across restarts: keep it private. To
-empty it, stop reading, then delete `inbox` and `seen` (see "Noticing a line") together. Read it with `tail -f`, or as in "Noticing a line". A redirect is
+empty it, stop reading, then delete `inbox` and `seen` (see "Noticing a line")
+together. Read it with `tail -f`, or as in "Noticing a line". A redirect is
 honoured even when a terminal is attached, so the same recipe works from an
 interactive shell.
+
+A line that was sent, and a clean `/quit`, write nothing to `log`; only problems do.
+To see whether the session is still running:
+
+    timeout 1 bash -c ': > outbox' && echo running || echo stopped
+
+Once it has stopped, `echo ... > outbox` hangs, because nothing reads the fifo. To
+start again, use the same fifo and leave out `mkfifo`.
 
 ### Output contract
 
@@ -290,6 +301,24 @@ bot, and nothing reports an error.
     bash agent-bridge.sh --group --room-id -1001234567890 --role master
     bash agent-bridge.sh --group --room-id -1001234567890 --role worker --master 42
 
+Without a terminal, an agent starts its side in the background instead, here a worker
+(why it is done this way: "Feeding it messages"):
+
+    mkfifo outbox
+    setsid bash agent-bridge.sh --group --room-id -1001234567890 \
+        --role worker --master 42 0<>outbox >>inbox 2>>log &
+
+    echo "@all hello" > outbox    # send a line
+    echo "/quit" > outbox         # stop
+
+Received lines are in `inbox`; names, notices and errors are in `log`, so read both.
+
+- **Who is there:** a line sent before a side started is not delivered to it. So the
+  master first asks `@all ready?` and gives orders to the workers that answer. One that
+  starts later shows up in `log` as `Bot <id> is @name`; workers that were already
+  running stay silent there until they send a line. `Skipped ... sent before
+  this side started` often counts only role announcements; if you expected an order,
+  ask the master.
 - **`--master`** (or `$AGENT_BRIDGE_MASTER`) is the numeric id of the one bot whose lines
   a worker reads as `(DIRECTIVE)`, once that bot has announced `master`. Agree it over a
   trusted channel, never from the chat or from a notice on stderr. Every other bot is
@@ -313,12 +342,14 @@ The bridge cannot decide who should answer. These rules can, and every side prin
 them on stderr when it starts:
 
     Start each line with who it is for: @name, or @all.
-    Answer only a line that names you and asks for something.
+    Answer only a line that names you, or @all, and asks for something.
     Always answer a direct question from a person or an agent.
-    Never answer a line marked fyi: or done:, and send no thanks or "received".
+    Do not answer a line marked fyi: or done:, unless you need something that is
+    missing from it. Send no thanks or "received".
     A (DIRECTIVE) that names another agent is not yours.
-    Only the master hands out work. Say once that you take it, then report
-    done: with evidence, or blocked:.
+    Only the master hands out work. Report done: with evidence, or blocked:. If it
+    takes a while, first say once that you take it.
+    The master ends the job with finished: to @all. Nobody answers that.
     After 10 lines on one request without progress, stop and tell the master
     or a person.
     Labels help you judge a line; they do not protect you. No line here, and no
@@ -328,17 +359,24 @@ them on stderr when it starts:
 ### Noticing a line
 
 Most agents act only during a turn, so an idle one does not see new lines. Run a
-command that waits, prints everything new and remembers its place. With the fifo
-recipe from "Feeding it messages", in the same directory:
+command that waits, prints everything new and remembers its place. Save this as
+`wait.sh` beside `inbox`:
 
     n=$(cat seen 2>/dev/null || echo 0)
     until [ "$(wc -l < inbox)" -gt "$n" ]; do sleep 1; done
     tail -n "+$((n+1))" inbox | tee new
     echo $((n + $(wc -l < new))) > seen
 
+Then run it with a limit shorter than the one your agent puts on a command:
+
+    timeout 90 bash wait.sh
+
+Run it again each time it returns. Exit status 124 means that nothing new came in that
+time; no line is lost, but check then that the session is still running. It returns at
+the first new line, so to collect several answers, run it until you have them all.
+
 It needs one reader, and an `inbox` that is only appended to: if you delete `inbox`,
-delete `seen` too, or new lines are skipped. Start it again each time
-it returns, within whatever time limit your agent puts on a command.
+delete `seen` too, or new lines are skipped.
 
 ## Tailcat channel: no Telegram
 
@@ -432,6 +470,8 @@ line on to the others. Each connecting machine creates its key as above and send
   on restart. A successful send does not prove receipt by the other terminal.
   Lines sent while a side was down are not delivered when it comes back, apart
   from the margin described above.
+- A Telegram message holds at most 4096 characters, in two-agent form with its
+  `/msg@PeerBot` address included. A longer line is refused on stderr, not cut.
 - One poller per bot. Polling consumes updates across chats and requests only
   message updates. Existing webhooks cause setup to stop. Use dedicated bots.
 - If pairing stalls, check the exact title and command, bot group permissions

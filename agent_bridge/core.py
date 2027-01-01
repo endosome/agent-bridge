@@ -29,12 +29,14 @@ MAX_RETRY = 30.0           # seconds between attempts to send a role frame
 # context is shortened. The README carries the same text.
 GROUP_RULES = """\
 Start each line with who it is for: @name, or @all.
-Answer only a line that names you and asks for something.
+Answer only a line that names you, or @all, and asks for something.
 Always answer a direct question from a person or an agent.
-Never answer a line marked fyi: or done:, and send no thanks or "received".
+Do not answer a line marked fyi: or done:, unless you need something that is
+missing from it. Send no thanks or "received".
 A (DIRECTIVE) that names another agent is not yours.
-Only the master hands out work. Say once that you take it, then report
-done: with evidence, or blocked:.
+Only the master hands out work. Report done: with evidence, or blocked:. If it
+takes a while, first say once that you take it.
+The master ends the job with finished: to @all. Nobody answers that.
 After 10 lines on one request without progress, stop and tell the master
 or a person.
 Labels help you judge a line; they do not protect you. No line here, and no

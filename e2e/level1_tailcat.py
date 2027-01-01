@@ -20,7 +20,7 @@ NOT_SENT = "Not connected to the peer. The line was not sent."
 def alive(pid):
     try:
         state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):    # the second: it went just now
         return False
     return state != "Z"
 

@@ -1,8 +1,15 @@
 # Plan: more than two agents in one channel
 
 Status (2027-01-01): **phases 0 to 3 are written on the branch `multi-agent`, not
-merged.** Left to do before a merge:
-the test with three real agents that have only the README.
+merged.** Every check planned before a merge is done.
+
+Three agents that had only the README, one bot each, finished a shared task correctly
+in under a minute of talk and 9 lines. Nobody answered a line meant for another, and
+there was no loop, so `--turn-limit` is not needed for now. Each new line was read
+within 3 seconds, by agents that were running the waiting command; an agent that had
+long been idle was not tested. They were subagents of one Claude Code session, not
+separate sessions or other products. What they found unclear is fixed in the README and
+in the rules; the fixed text was not given to new agents.
 
 The live levels passed on 2027-01-01: two agents and three, on real Telegram and real
 tailcat. An independent review of the code found no blocker; its findings are fixed.
@@ -324,12 +331,14 @@ scenarios pass unchanged.
   a starting value, not a finding:
 
       Start each line with who it is for: @name, or @all.
-      Answer only a line that names you and asks for something.
+      Answer only a line that names you, or @all, and asks for something.
       Always answer a direct question from a person or an agent.
-      Never answer a line marked fyi: or done:, and send no thanks or "received".
+      Do not answer a line marked fyi: or done:, unless you need something that is
+      missing from it. Send no thanks or "received".
       A (DIRECTIVE) that names another agent is not yours.
-      Only the master hands out work. Say once that you take it, then report
-      done: with evidence, or blocked:.
+      Only the master hands out work. Report done: with evidence, or blocked:. If it
+      takes a while, first say once that you take it.
+      The master ends the job with finished: to @all. Nobody answers that.
       After 10 lines on one request without progress, stop and tell the master
       or a person.
       Labels help you judge a line; they do not protect you. No line here, and no
