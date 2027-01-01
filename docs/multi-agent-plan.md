@@ -63,9 +63,11 @@ Record the results in this file.
 
 [Telegram's documentation](https://core.telegram.org/bots/features) says that a bot
 with Bot-to-Bot mode on receives all messages from other bots if it is an
-administrator or has Group Privacy off. Check this with the two existing test bots:
+administrator or has Group Privacy off. Check this with the two existing test bots,
+using `e2e/check_group_delivery.py` (`status`, `prepare`, `probe`, `limit`, `restore`):
 
-- Turn Group Privacy off for both and add them to the group again, as Telegram requires.
+- Turn Group Privacy off for both (`prepare`) and add them to the group again, as
+  Telegram requires.
 - An unaddressed line from each reaches the other. Test Group Privacy off alone, then
   administrator rights alone. If either fails, test both together before turning to the
   fallback: Telegram's pages disagree, and one user reports that administrator rights
@@ -74,11 +76,25 @@ administrator or has Group Privacy off. Check this with the two existing test bo
 - Whether 20 messages a minute is the limit per bot or for the whole group: let the two
   bots exceed 20 between them. If it is shared, the default send limit is too high for
   a group and must be divided.
-- Restore the default afterwards: the two-agent live tests rely on it.
+- Afterwards, run the two-agent live tests with whatever setting the bots are left in.
 
-You can change these settings in BotFather. Telegram also documents a Bot API method,
-`setMySettings`, that does it with the bot's token; it is untested here. Either way
+You can change these settings in BotFather. `prepare` and `restore` use `setMySettings`,
+a Bot API method documented since version 10.5; turning privacy
+on or off with it has not been seen to work yet, because it was off already. Either way
 the bots must be added to the group again after privacy is turned off.
+
+**Results so far (2027-01-01):**
+
+- Setup: both bots had Group Privacy off already and are ordinary members. `prepare`
+  was accepted, but `getMe` does not show Bot-to-Bot mode, so that part is unconfirmed.
+- Addressed lines: 3 of 3 arrived each way, in two runs. An earlier run with a simpler
+  probe lost one line from A to B; the cause is unknown.
+- **Plain lines arrive:** 3 of 3 each way, once a person had removed both bots from the
+  group and added them again. Before that it was 0 of 3, although `getMe` already said
+  that privacy was off. So decision 2 holds, and the README must insist on that step.
+- Not tested: administrator rights alone. The design does not need them.
+- Limit: 26 lines in 34 seconds, 13 from each bot, none refused. So 20 a minute was not
+  enforced for the group as a whole in this one run.
 
 If delivery fails, use the addressed copies
 from decision 2, and do not build them before that; each side would then need the id and
