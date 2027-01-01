@@ -215,6 +215,8 @@ class Group(Three, Tailcat):
         self.hears(b, "a", a, "(DIRECTIVE) ")
         self.hears(c, "a", a, "(DIRECTIVE) ")
         self.assertEqual(a.quit(), 0)
+        # Before b notices, a line can be lost without an error, as documented.
+        b.expect("No connection to the peer", "err")
         b.write("nobody hears this")
         b.expect("was not sent", "err")
         a = self.member("a", "master")
