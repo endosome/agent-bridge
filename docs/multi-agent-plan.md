@@ -3,11 +3,11 @@
 Status (2027-01-01): **phases 0 to 3 are written on the branch `multi-agent`, not
 merged.** Left to do before a merge:
 
-- the live Telegram test with three bots, which needs a third bot;
-- the test with three real agents that have only the README;
-- the two-agent live levels once more.
+- the live Telegram test with three bots: written (`LiveGroup`), not yet passed;
+- the test with three real agents that have only the README.
 
-An independent review of the code found no blocker; its findings are fixed.
+The two-agent live levels passed on 2027-01-01, as did three agents over real
+tailcat. An independent review of the code found no blocker; its findings are fixed.
 
 Written against `3ef3512`; [README.md](../README.md) says what the bridge does.
 

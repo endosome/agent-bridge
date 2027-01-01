@@ -125,10 +125,20 @@ From the repository:
 
     E2E_TG_FILE=$HOME/.config/agent-bridge-e2e.env bash e2e/run.sh telegram-live
 
-The three settings can also be environment variables. A preflight checks the
+The settings can also be environment variables. Words after `telegram-live` select
+tests by name. A preflight checks the
 tokens, the webhooks and one line each way before any test, and names what is
 wrong. A run takes a few minutes, pacing itself under Telegram's limit of 20
 messages a minute per bot. Do not run two at once.
+
+### 7. A third bot, for group form
+
+Without it, `LiveGroup` is skipped. Create bot C as in step 1. For **all three** bots
+turn Bot-to-Bot mode on (`/setbot2bot`) and Group Privacy off (`/setprivacy`,
+**Disable**). Only then add C to the group; remove A and B and add them again, because
+a privacy change counts only from the next time a bot joins. Then add to the file:
+
+    E2E_TG_TOKEN_C=<third bot's token>
 
 | Preflight says | What to do |
 | --- | --- |

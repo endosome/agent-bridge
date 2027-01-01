@@ -1,5 +1,6 @@
-"""Level 2, Telegram: two dedicated bots in one real group. See README.md for
-the settings. Runs the preflight first, which names the cause of a failure."""
+"""Level 2, Telegram: two dedicated bots in one real group, and a third one for
+group form. See README.md for the settings. Runs the preflight first, which names
+the cause of a failure."""
 import os
 import secrets
 import sys
@@ -75,6 +76,35 @@ def receive(label, api, offset, wanted, seconds=30):
             return False, offset
 
 
+def third(found, group, bots):
+    """Bot C, or None if it is not set. Group form needs it to read plain lines."""
+    token = found.get("E2E_TG_TOKEN_C")
+    if not token:
+        return None
+    try:
+        api = BotAPI(token)
+    except BridgeError as error:
+        raise Preflight(f"Bot C: {error}") from None
+    me = call("C", api, "getMe")
+    if str(me["id"]) in {bot["id"] for bot in bots.values()}:
+        raise Preflight("E2E_TG_TOKEN_C belongs to bot A or B. A third bot is needed.")
+    if call("C", api, "getWebhookInfo").get("url"):
+        raise Preflight("Bot C has a webhook. Use a dedicated bot.")
+    try:
+        standing = api.call("getChatMember", chat_id=int(group), user_id=me["id"])["status"]
+    except BridgeError:
+        standing = "left"
+    if standing in ("left", "kicked"):
+        raise Preflight("Bot C is not in the group. Turn its Group Privacy off first, "
+                        "then add it.")
+    for label, flags in [("C", me)] + [(label, call(label, bot["api"], "getMe"))
+                                       for label, bot in bots.items()]:
+        if not flags.get("can_read_all_group_messages"):
+            raise Preflight(f"Bot {label} has Group Privacy on, so it gets no plain "
+                            "lines. See e2e/README.md, step 7.")
+    return {"token": token, "id": str(me["id"]), "name": me["username"], "api": api}
+
+
 def preflight():
     found = settings()
     group = found["E2E_TG_GROUP_ID"]
@@ -113,33 +143,26 @@ def preflight():
     for label in "AB":
         call(label, bots[label]["api"], "getUpdates",
              offset=offsets[label], timeout=0)
+    extra = third(found, group, bots)
+    if extra:
+        bots["C"] = extra
     return group, bots
 
 
-class LiveTelegram(unittest.TestCase):
-    pace = {"a": Pacer(), "b": Pacer()}
+class Live(unittest.TestCase):
+    pace = {"a": Pacer(), "b": Pacer(), "c": Pacer()}
 
     def setUp(self):
         self.tag = secrets.token_hex(3)
         self.probes = 0
 
-    def side(self, which, role, pinned=True):
-        bots = CONFIG["bots"]
-        me, peer = bots[which.upper()], bots["B" if which == "a" else "A"]
-        args = ["--peer-id", peer["id"]]
-        if pinned:
-            args += ["--room-id", CONFIG["group"], "--peer", peer["name"]]
-        if role:
-            args += ["--role", role]
+    def start(self, me, which, args):
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("AGENT_BRIDGE_", "E2E_TG_"))}
         env["AGENT_BRIDGE_TOKEN"] = me["token"]
         self.pace[which](2)                 # its announcement and one answer
         side = Piped(["bash", str(ROOT / "agent-bridge.sh"), *args], env, self.pace[which])
-        side.peer = peer["name"]
         self.addCleanup(side.destroy)
-        if pinned:
-            side.expect("Paired", "err")
         return side
 
     def probe(self, sender, receiver, label):
@@ -153,6 +176,22 @@ class LiveTelegram(unittest.TestCase):
             stop = time.monotonic() + 6
             while wanted not in receiver.out and time.monotonic() < stop:
                 time.sleep(0.2)
+
+
+class LiveTelegram(Live):
+    def side(self, which, role, pinned=True):
+        bots = CONFIG["bots"]
+        me, peer = bots[which.upper()], bots["B" if which == "a" else "A"]
+        args = ["--peer-id", peer["id"]]
+        if pinned:
+            args += ["--room-id", CONFIG["group"], "--peer", peer["name"]]
+        if role:
+            args += ["--role", role]
+        side = self.start(me, which, args)
+        side.peer = peer["name"]
+        if pinned:
+            side.expect("Paired", "err")
+        return side
 
     def pair(self, b_role="worker"):
         a, b = self.side("a", "master"), self.side("b", b_role)
@@ -227,6 +266,52 @@ class LiveTelegram(unittest.TestCase):
         loser.expect("HTTP 409", "err", seconds=5)
 
 
+class LiveGroup(Live):
+    """Three bots in group form."""
+
+    def member(self, which, role, master=None):
+        bots = CONFIG["bots"]
+        args = ["--group", "--room-id", CONFIG["group"]]
+        if role:
+            args += ["--role", role]
+        if master:
+            args += ["--master", bots[master.upper()]["id"]]
+        side = self.start(bots[which.upper()], which, args)
+        side.expect("Paired", "err")
+        return side
+
+    def test_three_bots(self):
+        if "C" not in CONFIG["bots"]:
+            self.skipTest("E2E_TG_TOKEN_C is not set: no third bot")
+        shown = {which: CONFIG["bots"][which.upper()]["id"] for which in "abc"}
+        sides = {"a": self.member("a", "master"), "b": self.member("b", "worker", "a"),
+                 "c": self.member("c", "worker", "a")}
+        for which in "bc":
+            self.probe(sides["a"], sides[which], "(DIRECTIVE) ")
+        for which, side in sides.items():
+            side.write(f"@all {self.tag} once from {which}")
+        for which, side in sides.items():
+            for other in "abc".replace(which, ""):
+                label = "(DIRECTIVE)" if other == "a" else "(suggestion)"
+                side.expect(f"[{shown[other]}] {label} @all {self.tag} once from {other}\n")
+        time.sleep(3)
+        for which, side in sides.items():
+            self.assertEqual(side.out.count("once from"), 2, side.dump())
+            self.assertNotIn("!role", side.out)
+        # A restarted worker learns the master again, and the others go on.
+        self.assertEqual(sides["c"].quit(), 0)
+        sides["c"] = self.member("c", "worker", "a")
+        self.probe(sides["a"], sides["c"], "(DIRECTIVE) ")
+        self.probe(sides["c"], sides["b"], "(suggestion) ")
+        # A master that comes back without its role has no authority.
+        self.assertEqual(sides["a"].quit(), 0)
+        sides["a"] = self.member("a", None)
+        for which in "bc":
+            self.probe(sides["a"], sides[which], "(peer role unconfirmed) ")
+        for side in sides.values():
+            self.assertEqual(side.quit(), 0, side.dump())
+
+
 def main():
     try:
         group, bots = preflight()
@@ -235,7 +320,14 @@ def main():
         return 1
     print("Preflight passed: both tokens, no webhook, one line each way.", flush=True)
     CONFIG.update(group=group, bots=bots)
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(LiveTelegram)
+    wanted = sys.argv[1:]
+    suite = unittest.TestSuite(
+        test for case in (LiveTelegram, LiveGroup)
+        for test in unittest.defaultTestLoader.loadTestsFromTestCase(case)
+        if not wanted or any(word in test.id() for word in wanted))
+    if not suite.countTestCases():
+        print("No live test matches.", file=sys.stderr)
+        return 1
     return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
 
 
