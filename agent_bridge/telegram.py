@@ -3,14 +3,14 @@ import re
 import secrets
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from getpass import getpass
 from itertools import chain
 from typing import Iterator, Optional, Tuple
 
 from .api import BotAPI
 from .core import (ACK, ANNOUNCE, HUMAN, PEER, Binding, BridgeError, Message, RateLimited,
-                   TransientError, safe)
+                   TransientError, is_protocol_like, safe)
 
 
 # Telegram's own clock is used for staleness. The margin lets a side that is
@@ -21,6 +21,8 @@ PINNED_SKEW = 5
 MAX_BACKOFF = 30
 RESENDS = 3          # after a 429, which means the message was not accepted
 MAX_WAIT = 60        # longer than this and the line is reported instead
+ADDRESS = "/msg@"    # how a side in two-agent form begins every line
+NOTICES = 50         # bots introduced on stderr, so strangers cannot flood it
 
 
 def clock_offset(api: BotAPI) -> float:
@@ -103,6 +105,7 @@ class Telegram:
     stream: Iterator[dict]
     username: str
     peer: str
+    warned: bool = False
 
     def receive(self) -> Iterator[Message]:
         prefix = f"/msg@{self.username} "
@@ -121,6 +124,12 @@ class Telegram:
                 if sender.get("username", "").lower() != self.peer.lower():
                     continue
                 if not addressed:
+                    if (not self.warned and not text.startswith("/")
+                            and self.binding.accepts(Message(room, str(sender["id"]), ""))):
+                        self.warned = True
+                        print("The peer bot speaks in group form, which this side "
+                              "ignores. Restart this side with --group.",
+                              file=sys.stderr, flush=True)
                     continue
                 yield Message(room, str(sender["id"]), body, PEER)
             elif sender.get("is_bot") is False:
@@ -136,7 +145,9 @@ class Telegram:
         # An answer to the peer's role is sent by the listener, which must not
         # sit waiting here; the peer announces again in any case.
         answer = text.startswith(ANNOUNCE) and text.endswith(ACK)
-        resends = 0 if answer else RESENDS
+        self._post(body, 0 if answer else RESENDS)
+
+    def _post(self, body: str, resends: int) -> None:
         for attempt in range(resends + 1):
             try:
                 self.api.call("sendMessage", chat_id=int(self.binding.room),
@@ -149,6 +160,69 @@ class Telegram:
                 print(f"{error} Sending again in {pause:g}s.",
                       file=sys.stderr, flush=True)
                 time.sleep(pause)
+
+
+def is_address_like(text: str) -> bool:
+    """Could a side in two-agent form take this for a line addressed to a bot?
+    Judged like is_protocol_like: Telegram trims what it delivers."""
+    visible = "".join(c for c in text if c.isprintable())
+    return visible.lstrip().lower().startswith(ADDRESS)
+
+
+@dataclass
+class Group(Telegram):
+    """Three or more agents: plain lines that every bot in the group reads, so
+    each bot needs Group Privacy off and Bot-to-Bot Communication Mode on."""
+    identity: str = ""
+    bot_id: str = ""
+    known: dict = field(default_factory=dict)      # bot id -> username
+
+    def receive(self) -> Iterator[Message]:
+        mine = f"{ADDRESS}{self.username} ".lower()
+        for msg in self.stream:
+            sender = msg["from"]
+            room, text = str(msg["chat"]["id"]), msg["text"]
+            if room != self.binding.room:
+                continue
+            if "migrate_to_chat_id" in msg:
+                raise BridgeError(
+                    "The group became a supergroup and has a new id: "
+                    f"{int(msg['migrate_to_chat_id'])}. Restart with "
+                    "--room-id set to it, on every side.")
+            addressed = text[:len(mine)].lower() == mine
+            if sender.get("is_bot") is True:
+                number, name = str(sender["id"]), sender.get("username") or ""
+                if text.lower().startswith(ADDRESS):
+                    # Never read as ours, or a line typed there could pose as
+                    # a role frame here.
+                    if addressed:
+                        self._notice(f"{number} two-agent", f"Bot {number} (@{name}) runs in "
+                                     "two-agent form; its lines are ignored. Restart it "
+                                     "with --group.")
+                    continue
+                self._notice(number, f"Bot {number} is @{name}.", name)
+                yield Message(room, number, text, PEER)
+            elif sender.get("is_bot") is False:
+                body = text[len(mine):] if addressed else text
+                yield Message(room, str(sender["id"]), body, HUMAN)
+
+    def _notice(self, key: str, text: str, value: str = "") -> None:
+        """Once for each bot, and again if it changes its name."""
+        if self.known.get(key) == value:
+            return
+        if key not in self.known and len(self.known) >= NOTICES:
+            return
+        self.known[key] = value
+        print(safe(text), file=sys.stderr, flush=True)
+
+    def send(self, text: str) -> None:
+        if is_address_like(text):
+            raise BridgeError(f"Lines starting with {ADDRESS} belong to two-agent form. "
+                              "The line was not sent.")
+        if len(text) > 4096:
+            raise BridgeError("Message exceeds the Telegram limit of 4096 characters.")
+        # Role frames are repeated by the caller, which also merges them.
+        self._post(text, 0 if is_protocol_like(text) else RESENDS)
 
 
 def verified(api: BotAPI) -> dict:
@@ -219,8 +293,8 @@ def connect(room_id: Optional[str], peer: Optional[str], peer_id: str,
     me = verified(api)
     peer_id = checked_id(me, peer_id or "")
     room_id = (room_id or "").strip() or None
-    if room_id is not None and not re.fullmatch(r"-?[1-9][0-9]{0,19}", room_id):
-        raise BridgeError("Invalid group ID. Use the numeric chat id, e.g. -1001234567890.")
+    if room_id is not None:
+        room_id = checked_room(room_id)
     pinned = room_id is not None and bool(peer)
     stream = updates(api, margin=PINNED_SKEW if pinned else SKEW)
     if room_id is None or not peer:
@@ -240,6 +314,51 @@ def connect(room_id: Optional[str], peer: Optional[str], peer_id: str,
               f"Pin them with --room-id and --peer.", file=sys.stderr, flush=True)
     peer = checked_name(me, peer)
     return Telegram(api, Binding(room_id, peer_id), stream, me["username"], peer)
+
+
+def _group(api: BotAPI, me: dict, room: str, stream: Iterator[dict]) -> Group:
+    if me.get("can_read_all_group_messages") is not True:
+        print("Group Privacy is on for this bot, so it hears the other bots only if it "
+              "is an administrator. Turn it off in @BotFather, then remove the bot from "
+              "the group and add it again.", file=sys.stderr, flush=True)
+    return Group(api, Binding(room, None), stream, me["username"], "",
+                 identity=f"@{me['username']} (bot {me['id']})", bot_id=str(me["id"]))
+
+
+def checked_master(own_id: str, master: str) -> str:
+    return checked_id({"id": own_id}, master)
+
+
+def checked_room(room_id: str) -> str:
+    room_id = room_id.strip()
+    if not re.fullmatch(r"-?[1-9][0-9]{0,19}", room_id):
+        raise BridgeError("Invalid group ID. Use the numeric chat id, e.g. -1001234567890.")
+    return room_id
+
+
+def connect_group(room_id: str, token: str) -> Group:
+    """Without prompting. The group id must be given: lines carry no address
+    here, so a bot heard in another group could otherwise choose the room."""
+    api = BotAPI(token)
+    room = checked_room(room_id)
+    return _group(api, verified(api), room, updates(api, margin=PINNED_SKEW))
+
+
+def setup_group(title: Optional[str], token: Optional[str] = None) -> Group:
+    print("1. Each agent's owner creates a dedicated bot in https://t.me/BotFather (/newbot).")
+    print("2. For every bot, enable Bot-to-Bot Communication Mode and turn Group Privacy off.")
+    print("3. Only then add the bots to one private group. If a bot was in it before,")
+    print("   remove it and add it again, or it keeps the old privacy.")
+    print("Keep tokens private. Group members can read all messages. Never send secrets.")
+    title = title or input("Exact group title: ").strip()
+    if not title:
+        raise BridgeError("Group title required.")
+    api = BotAPI(token or getpass("Your bot token (hidden): ").strip())
+    me = verified(api)
+    print(f"Authenticated as @{safe(me['username'])}, ID {me['id']}. "
+          "Share only these two values directly.")
+    stream = updates(api)
+    return _group(api, me, pair(stream, title, me["username"]), stream)
 
 
 def setup(title: Optional[str], peer: Optional[str],

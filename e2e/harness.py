@@ -23,7 +23,7 @@ NO_MATCH = 3     # the filter may be meant for the other channel
 RECEIVED = re.compile(r"^\[(peer|[0-9]+)\] ")
 
 # The README's recipe, plus a record of the exit status.
-FIFO = ('setsid bash "$@" 0<>outbox >inbox 2>log & echo $! >pid; '
+FIFO = ('setsid bash "$@" 0<>outbox >>inbox 2>>log & echo $! >pid; '
         'wait $! 2>/dev/null; echo $? >status.new; mv status.new status')
 # The same, with the launcher fetched by curl.
 CURL = FIFO.replace('setsid bash "$@"',

@@ -1,0 +1,193 @@
+"""Group form on Telegram: what is read, refused and asked for."""
+import contextlib
+import io
+import os
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from agent_bridge import cli, telegram
+from agent_bridge.core import GROUP_RULES, HUMAN, PEER, Binding, BridgeError
+from agent_bridge.telegram import Group, is_address_like
+
+TOKEN = "123456:" + "A" * 30
+
+
+def msg(sender, text, bot=True, room=-5, name="OtherBot", **extra):
+    return {"from": {"id": sender, "is_bot": bot, "username": name},
+            "chat": {"id": room, "type": "group"}, "text": text, **extra}
+
+
+def group(*messages, api=None):
+    return Group(api or Mock(), Binding("-5", None), iter(messages), "MyBot", "")
+
+
+class GroupCase(unittest.TestCase):
+    def setUp(self):
+        self.err = io.StringIO()
+        redirect = contextlib.redirect_stderr(self.err)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+
+
+class ReceiveTests(GroupCase):
+    def read(self, *messages):
+        return [(m.sender, m.text, m.kind) for m in group(*messages).receive()]
+
+    def test_plain_lines_from_any_bot_and_people(self):
+        self.assertEqual(
+            self.read(msg(1, "a"), msg(2, "b"), msg(3, "c", bot=False),
+                      msg(3, "/msg@mybot d", bot=False)),
+            [("1", "a", PEER), ("2", "b", PEER), ("3", "c", HUMAN), ("3", "d", HUMAN)])
+
+    def test_an_addressed_line_from_a_bot_is_never_read(self):
+        self.assertEqual(self.read(msg(1, "/msg@MyBot !role master"),
+                                   msg(1, "/MSG@mybot again"), msg(1, "/msg@Else x")), [])
+        self.assertEqual(self.err.getvalue().count("two-agent form"), 1)
+
+    def test_another_room_is_ignored_and_introduces_nobody(self):
+        self.assertEqual(self.read(msg(1, "a", room=-6)), [])
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_a_sender_of_unknown_kind_is_ignored(self):
+        self.assertEqual(self.read(msg(1, "a", bot=None)), [])
+
+    def test_each_bot_is_introduced_once_and_again_when_renamed(self):
+        self.read(msg(1, "a"), msg(1, "b"), msg(1, "c", name="New\x1bName"))
+        self.assertEqual(self.err.getvalue(),
+                         "Bot 1 is @OtherBot.\nBot 1 is @New\\x1bName.\n")
+
+    def test_introductions_are_bounded_but_lines_are_not(self):
+        got = self.read(*(msg(n, "x") for n in range(1, 200)))
+        self.assertEqual(len(got), 199)
+        self.assertEqual(len(self.err.getvalue().splitlines()), telegram.NOTICES)
+
+    def test_a_group_upgrade_stops(self):
+        with self.assertRaisesRegex(BridgeError, "-77.*every side"):
+            self.read(msg(1, "", migrate_to_chat_id=-77))
+
+
+class SendTests(GroupCase):
+    def test_a_line_is_sent_as_it_is(self):
+        api = Mock()
+        group(api=api).send("@all hello")
+        self.assertEqual(api.call.call_args.kwargs["text"], "@all hello")
+        self.assertEqual(api.call.call_args.kwargs["chat_id"], -5)
+
+    def test_what_a_two_agent_side_could_take_for_its_own_is_refused(self):
+        for text in ("/msg@B !role master", "  /MSG@B x", "\u200b/msg@B x", "/\u200bmsg@B x"):
+            with self.subTest(text=text):
+                api = Mock()
+                self.assertTrue(is_address_like(text))
+                with self.assertRaisesRegex(BridgeError, "was not sent"):
+                    group(api=api).send(text)
+                api.call.assert_not_called()
+
+    def test_the_limit_has_no_address_to_make_room_for(self):
+        api = Mock()
+        group(api=api).send("x" * 4096)
+        with self.assertRaisesRegex(BridgeError, "4096"):
+            group(api=api).send("x" * 4097)
+
+    def test_a_refused_role_frame_is_left_to_the_role_sender(self):
+        api = Mock()
+        api.call.side_effect = telegram.RateLimited("429", 1)
+        with patch("time.sleep") as sleep, self.assertRaises(telegram.RateLimited):
+            group(api=api).send("!role master")
+        sleep.assert_not_called()
+        self.assertEqual(api.call.call_count, 1)
+
+
+class ConnectTests(GroupCase):
+    def connect(self, room="-5", **me):
+        api = Mock(clock_offset=0.0)
+        api.call.side_effect = lambda method, **_: (
+            {"id": 7, "username": "MyBot", **me} if method == "getMe" else {"url": ""})
+        with patch.object(telegram, "BotAPI", return_value=api):
+            return telegram.connect_group(room, TOKEN)
+
+    def test_it_binds_to_the_room_and_no_peer(self):
+        channel = self.connect(can_read_all_group_messages=True)
+        self.assertEqual(channel.binding, Binding("-5", None))
+        self.assertEqual(channel.identity, "@MyBot (bot 7)")
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_privacy_left_on_is_reported(self):
+        self.connect(can_read_all_group_messages=False)
+        self.assertIn("Group Privacy is on", self.err.getvalue())
+
+    def test_a_bad_room_is_refused(self):
+        for room in ("", "abc", "0", "-5 6"):
+            with self.subTest(room=room), self.assertRaises(BridgeError):
+                self.connect(room)
+
+    def test_a_master_is_another_bots_numeric_id(self):
+        self.assertEqual(telegram.checked_master("7", " 42 "), "42")
+        for master in ("7", "@Name", "0", "x"):
+            with self.subTest(master=master), self.assertRaises(BridgeError):
+                telegram.checked_master("7", master)
+
+
+class ArgumentTests(GroupCase):
+    def main(self, *argv, **env):
+        env = {"AGENT_BRIDGE_TOKEN": TOKEN, **env}
+        channel = Mock(bot_id="7")
+        with patch.dict(os.environ, env, clear=True), \
+                patch("sys.argv", ["x", *argv]), \
+                patch("sys.stdin", Mock(isatty=lambda: False)), \
+                patch.object(telegram, "connect_group", return_value=channel) as connect, \
+                patch.object(cli, "run", return_value=0) as run:
+            status = cli.main()
+        self.assertEqual(status, 0, self.err.getvalue())
+        return connect, run.call_args
+
+    def refused(self, *argv, **env):
+        with self.assertRaises(SystemExit) as stop:
+            self.main(*argv, **env)
+        self.assertEqual(stop.exception.code, 2)
+        return self.err.getvalue()
+
+    def test_a_worker_and_its_master(self):
+        connect, call = self.main("--group", "--room-id", "-5", "--role", "worker",
+                                  "--master", "42")
+        connect.assert_called_once_with("-5", TOKEN)
+        session = call.args[1]
+        self.assertEqual((session.group, session.role, session.master),
+                         (True, "worker", "42"))
+
+    def test_the_environment_names_the_master_of_a_worker_only(self):
+        args = ("--group", "--room-id", "-5", "--role")
+        _, call = self.main(*args, "worker", AGENT_BRIDGE_MASTER="42")
+        self.assertEqual(call.args[1].master, "42")
+        _, call = self.main(*args, "master", AGENT_BRIDGE_MASTER="42")
+        self.assertIsNone(call.args[1].master)
+
+    def test_leftover_peer_settings_are_ignored_and_reported(self):
+        self.main("--group", "--room-id", "-5", AGENT_BRIDGE_PEER_ID="42",
+                  AGENT_BRIDGE_PEER="Other")
+        self.assertIn("$AGENT_BRIDGE_PEER_ID is ignored", self.err.getvalue())
+        self.assertIn("$AGENT_BRIDGE_PEER is ignored", self.err.getvalue())
+
+    def test_contradictions_are_refused(self):
+        for argv in (("--group", "--room-id", "-5", "--peer-id", "42"),
+                     ("--group", "--room-id", "-5", "--peer", "Other"),
+                     ("--group", "Title", "Other"),
+                     ("--group", "--channel", "tailcat", "--connect"),
+                     ("--master", "42", "--role", "worker", "--peer-id", "42"),
+                     ("--group", "--room-id", "-5", "--role", "master", "--master", "42")):
+            with self.subTest(argv=argv):
+                self.refused(*argv)
+
+    def test_without_a_terminal_the_room_is_required(self):
+        self.assertIn("--room-id", self.refused("--group", AGENT_BRIDGE_PEER_ID="42"))
+
+
+class ReadmeTests(unittest.TestCase):
+    def test_the_readme_carries_the_rules_that_are_printed(self):
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+        block = "\n".join("    " + line for line in GROUP_RULES.splitlines())
+        self.assertIn(block, readme)
+
+
+if __name__ == "__main__":
+    unittest.main()

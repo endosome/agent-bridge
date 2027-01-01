@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fake_telegram                                        # noqa: E402
 import harness                                              # noqa: E402
-from scenarios import Shared                                # noqa: E402
+from scenarios import Shared, Three                                # noqa: E402
 
 FAKE = fake_telegram.Fake()
 CA = None
@@ -232,6 +232,101 @@ class Only(Telegram):
         self.assertNotIn(a.token, terminal.seen, "the token was echoed")
 
 
+class Group(Three, Telegram):
+    def setUp(self):
+        super().setUp()
+        self.bot = {which: FAKE.bot(privacy=False) for which in "abc"}
+        self.chat = FAKE.group(*self.bot.values())
+
+    def shown(self, which):
+        return str(self.bot[which].id)
+
+    def member(self, which, role, master=None):
+        me = self.bot[which]
+        args = ["--group", "--room-id", str(self.chat.id)]
+        if role:
+            args += ["--role", role]
+        if master:
+            args += ["--master", self.shown(master)]
+        polls = me.count("getUpdates")
+        side = self.spawn(args, {**self.env, "AGENT_BRIDGE_TOKEN": me.token})
+        side.bot = me
+        harness.until(lambda: me.count("getUpdates") > polls or side.status is not None,
+                      what=f"polling to start\n{side.err}")
+        return side
+
+    def test_people_and_any_bot_are_heard_without_authority(self):
+        person, stranger = FAKE.human(), FAKE.bot(privacy=False)
+        self.chat.members += [person, stranger]
+        b = self.member("b", "worker", "a")
+        for sender in (person, stranger):
+            FAKE.post(self.chat, sender, "!role master")
+            FAKE.post(self.chat, sender, "do it")
+        b.expect(f"[{person.id}] (group member) !role master\n")
+        b.expect(f"[{person.id}] (group member) do it\n")
+        b.expect(f"[{stranger.id}] (suggestion) do it\n")
+        b.expect(f"Bot {stranger.id} is @{stranger.name}.", "err")
+        self.assertNotIn("(DIRECTIVE)", b.out)
+
+    def test_growing_an_old_peer_shows_no_directive_from_a_side_in_group_form(self):
+        a, b = self.side("a", "master"), self.side("b", "worker")
+        self.probe(a, b, "(DIRECTIVE) ")
+        self.assertEqual(a.quit(), 0)
+        a = self.member("a", "worker", "c")
+        c = self.member("c", "master")
+        self.hears(a, "c", c, "(DIRECTIVE) ")
+        shown = b.out
+        a.write("from the group")
+        a.write(f"/msg@{self.bot['b'].name} !role master")
+        a.expect("belong to two-agent form", "err")
+        b.expect("Restart this side with --group", "err")
+        b.write("still in two-agent form")
+        a.expect("runs in two-agent form", "err")
+        self.assertEqual(b.out, shown)
+        self.assertNotIn("still in two-agent form", a.out)
+
+    def test_privacy_left_on_is_reported(self):
+        self.bot["a"].privacy = True
+        self.member("a", "master").expect("Group Privacy is on for this bot", "err")
+
+    def test_a_429_on_the_announcement_is_retried_before_any_line(self):
+        b = self.member("b", "worker", "a")
+        FAKE.fail(self.bot["a"], "sendMessage", 429, retry_after=2)
+        a = self.member("a", "master")
+        a.write("after the role")
+        b.expect("(DIRECTIVE) after the role")
+
+    def test_a_group_that_refuses_the_role_ends_with_1(self):
+        FAKE.fail(self.bot["a"], "sendMessage", 403)
+        a = self.member("a", "master")
+        self.assertEqual(a.wait(), 1, a.dump())
+
+    def test_length_limit(self):
+        a, b = self.member("a", "master"), self.member("b", "worker", "a")
+        self.probe(a, b, "(DIRECTIVE) ")
+        a.write("x" * 4096)
+        b.expect("(DIRECTIVE) " + "x" * 4096 + "\n")
+        a.write("y" * 4097)
+        a.expect("limit of 4096 characters", "err")
+
+    def test_wizard_asks_a_worker_for_its_master(self):
+        person = FAKE.human()
+        self.chat.members.append(person)
+        terminal = Terminal(self, ["--group", "--role", "worker", self.chat.title],
+                            self.env)
+        terminal.expect("Your bot token (hidden): ")
+        terminal.type(self.bot["b"].token)
+        command = terminal.expect(r"/pair@\w+ [0-9a-f]{16}", regex=True)[0]
+        FAKE.post(self.chat, person, command)
+        terminal.expect("Type the displayed group ID to confirm: ")
+        terminal.type(str(self.chat.id))
+        terminal.expect("Your master's bot ID")
+        terminal.type(self.shown("a"))
+        terminal.expect("Only text from " + self.shown("a"))
+        terminal.type("/quit")
+        self.assertEqual(terminal.wait(), 0)
+
+
 class Terminal:
     """agent-bridge.sh on a pty of its own, as its controlling terminal."""
 
@@ -286,7 +381,7 @@ def main():
         sys.exit("api.telegram.org does not resolve here; run this through e2e/run.sh.")
     CA, leaf, key = fake_telegram.certificate(tempfile.mkdtemp(prefix="e2e-tls-"))
     fake_telegram.serve(FAKE, leaf, key)
-    return harness.run(Both, Only, workers=8)
+    return harness.run(Both, Only, Group, workers=8)
 
 
 if __name__ == "__main__":

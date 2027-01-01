@@ -8,6 +8,7 @@ provides:
     break_receive(a, b)            make a's receiving fail for good"""
 import functools
 import http.server
+import re
 import subprocess
 import threading
 import time
@@ -131,6 +132,82 @@ class Shared:
         a, b = self.pair(curl=True)
         self.handshake(a, b)
         self.assertEqual(a.quit(), 0)
+
+
+class Three:
+    """Three agents in one channel. A driver also provides:
+
+    member(which, role, master=None)  start side "a", "b" or "c" in group form
+    shown(which)                      how the others see that side"""
+
+    def team(self):
+        a = self.member("a", "master")
+        return a, self.member("b", "worker", "a"), self.member("c", "worker", "a")
+
+    def hears(self, receiver, which, sender, label):
+        self.probe(sender, receiver, label)
+        self.assertRegex(receiver.out, rf"(?m)^\[{re.escape(self.shown(which))}\] "
+                                       rf"{re.escape(label)}")
+
+    def test_every_line_reaches_both_others_once_with_its_sender(self):
+        a, b, c = sides = self.team()
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+        for which, side in zip("abc", sides):
+            side.write(f"once from {which}")
+        for which, side in zip("abc", sides):
+            for other in "abc".replace(which, ""):
+                label = "(DIRECTIVE)" if other == "a" else "(suggestion)"
+                side.expect(f"[{self.shown(other)}] {label} once from {other}\n")
+            self.assertNotIn(f"once from {which}", side.out)
+        time.sleep(1)
+        for side in sides:
+            self.assertEqual(side.out.count("once from"), 2, side.dump())
+            self.assertNotIn("!role", side.out)
+
+    def test_a_late_third_agent_learns_the_master(self):
+        a, b = self.member("a", "master"), self.member("b", "worker", "a")
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        c = self.member("c", "worker", "a")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "b", b, "(suggestion) ")
+        self.hears(b, "c", c, "(suggestion) ")
+
+    def test_a_restarted_worker_learns_the_master_again(self):
+        a, b, c = self.team()
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+        self.assertEqual(c.quit(), 0)
+        self.hears(b, "a", a, "(DIRECTIVE) ")       # the others go on
+        c = self.member("c", "worker", "a")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+
+    def test_a_master_restarted_without_its_role_loses_authority(self):
+        a, b, c = self.team()
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+        self.assertEqual(a.quit(), 0)
+        a = self.member("a", None)
+        self.hears(b, "a", a, "(peer role unconfirmed) ")
+        self.hears(c, "a", a, "(peer role unconfirmed) ")
+
+    def test_only_the_named_one_of_two_masters_has_authority(self):
+        a, b = self.member("a", "master"), self.member("b", "master")
+        c = self.member("c", "worker", "b")
+        self.hears(c, "b", b, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(suggestion) ")
+        for side in (a, b):
+            side.expect("also declared itself master", "err")
+
+    def test_a_worker_that_names_no_master_takes_suggestions(self):
+        a, b = self.member("a", "master"), self.member("b", "worker")
+        self.hears(b, "a", a, "(suggestion) ")
+        b.expect("named no master", "err")
+        self.assertNotIn("(DIRECTIVE)", b.out)
+
+    def test_the_rules_and_the_own_name_are_printed(self):
+        side = self.member("a", "master")
+        side.expect("Start each line with who it is for", "err")
+        side.expect("You are ", "err")
 
 
 class Quiet(http.server.SimpleHTTPRequestHandler):

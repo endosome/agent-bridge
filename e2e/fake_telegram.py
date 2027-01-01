@@ -103,7 +103,13 @@ class Fake:
             return False
         command = re.match(r"/\w+@(\w+)", text)
         addressed = bool(command) and command[1].lower() == bot.name.lower()
-        return addressed or not bot.privacy or bot.admin
+        if addressed:
+            return True
+        # Seen live: a plain line between bots needs privacy off. That the
+        # receiving bot needs the mode itself is only documented.
+        if sender.is_bot and not bot.bot_to_bot:
+            return False
+        return not bot.privacy or bot.admin
 
     def age(self, bot, seconds):
         """Make everything queued for `bot` that much older."""
@@ -133,7 +139,7 @@ class Fake:
             if method != "getUpdates" and bot.faults.get(method):
                 return bot.faults[method].pop(0)
         if method == "getMe":
-            return 200, bot.public()
+            return 200, {**bot.public(), "can_read_all_group_messages": not bot.privacy}
         if method == "getWebhookInfo":
             return 200, {"url": bot.webhook}
         if method == "getUpdates":

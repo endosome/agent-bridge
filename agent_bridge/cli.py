@@ -9,8 +9,8 @@ import warnings
 from getpass import GetPassWarning
 
 from . import tailcat, telegram
-from .core import (GROUP_RULES, ROLES, SENDS_PER_MINUTE, Channel, BridgeError,
-                   Gate, RateLimit, RoleSender, Session, incoming,
+from .core import (GROUP_RULES, ROLES, SENDS_PER_MINUTE, WORKER, Channel,
+                   BridgeError, Gate, RateLimit, RoleSender, Session, incoming,
                    is_protocol_like, safe)
 
 # Guided, prompts for what is missing; and direct, prompting for nothing.
@@ -258,7 +258,13 @@ def main() -> int:
     parser.add_argument("--room-id", default=os.environ.get("AGENT_BRIDGE_ROOM_ID"),
                         help="numeric chat id; with --peer-id and a token in "
                              f"${TOKEN} the session needs no terminal")
-    parser.add_argument("--peer-id", default=os.environ.get("AGENT_BRIDGE_PEER_ID"),
+    parser.add_argument("--group", action="store_true",
+                        help="Telegram: three or more agents; every bot in the "
+                             "group is heard, without authority")
+    parser.add_argument("--master",
+                        help="with --group and --role worker: the numeric id of "
+                             "the one bot whose lines are directives")
+    parser.add_argument("--peer-id",
                         help="the peer bot's numeric id")
     parser.add_argument("--peer", dest="peer_name",
                         help="the peer bot's username; the positional form is "
@@ -274,6 +280,21 @@ def main() -> int:
         parser.error("--channel tailcat needs --listen or --connect.")
     if not direct and (args.listen or args.connect):
         parser.error("--listen and --connect belong to --channel tailcat.")
+    if args.group and direct:
+        parser.error("--group belongs to --channel telegram.")
+    if args.group and (args.peer_id or args.peer_name or args.peer):
+        parser.error("--group takes no peer: every bot in the group is heard. "
+                     "A worker names its master with --master.")
+    if args.master and not (args.group and args.role == WORKER):
+        parser.error("--master needs --group and --role worker.")
+    master = args.master
+    if args.group and args.role == WORKER:
+        master = master or os.environ.get("AGENT_BRIDGE_MASTER") or None
+    if args.group:
+        for name in ("AGENT_BRIDGE_PEER_ID", "AGENT_BRIDGE_PEER"):
+            if os.environ.get(name):
+                print(f"${name} is ignored with --group.", file=sys.stderr)
+    peer_id = args.peer_id or os.environ.get("AGENT_BRIDGE_PEER_ID")
     # A named --peer wins, then the positional, then the environment. Without
     # the named form, `--room-id X --peer-id Y RemoteBot` would read RemoteBot
     # as the group title and leave the peer unset.
@@ -282,13 +303,26 @@ def main() -> int:
     token = os.environ.get(TOKEN)
     # The peer's numeric id is the anchor; the group id and the peer's username
     # are derived from its first message when they are not supplied.
-    unattended = bool(token and args.peer_id)
+    unattended = bool(token and (args.room_id if args.group else peer_id))
     if not direct and not unattended and not sys.stdin.isatty():
         parser.error(
             "Use an interactive terminal, or run without one by setting "
-            f"${TOKEN} and passing --peer-id (optionally --room-id and --peer).")
+            f"${TOKEN} and passing "
+            + ("--room-id." if args.group
+               else "--peer-id (optionally --room-id and --peer)."))
     warnings.simplefilter("error", GetPassWarning)
     try:
+        if args.group:
+            channel = (telegram.connect_group(args.room_id, token) if unattended
+                       else telegram.setup_group(room, token))
+            if not unattended and args.role == WORKER and not master:
+                master = input("Your master's bot ID (agree it directly with them; "
+                               "empty for none): ").strip() or None
+            if master:
+                master = telegram.checked_master(channel.bot_id, master)
+            return run(channel, Session(args.role, group=True, master=master),
+                       notes=sys.stderr if unattended else None, interrupt=True,
+                       limit=limit)
         session = Session(args.role)
         if direct:
             channel = (tailcat.listen(args.peer_key) if args.listen
@@ -297,7 +331,7 @@ def main() -> int:
                        limit=limit)
         if unattended:
             channel = DIRECT[args.channel](args.room_id, peer,
-                                           args.peer_id, token, room)
+                                           peer_id, token, room)
             return run(channel, session, notes=sys.stderr, interrupt=True,
                        limit=limit)
         return run(CHANNELS[args.channel](room, peer, token), session,
