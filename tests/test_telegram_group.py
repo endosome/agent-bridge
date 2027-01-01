@@ -115,6 +115,11 @@ class ConnectTests(GroupCase):
         self.assertEqual(channel.identity, "@MyBot (bot 7)")
         self.assertEqual(self.err.getvalue(), "")
 
+    def test_it_needs_only_the_short_margin_for_old_lines(self):
+        with patch.object(telegram, "updates") as updates:
+            self.connect(can_read_all_group_messages=True)
+        self.assertEqual(updates.call_args.kwargs["margin"], telegram.PINNED_SKEW)
+
     def test_privacy_left_on_is_reported(self):
         self.connect(can_read_all_group_messages=False)
         self.assertIn("Group Privacy is on", self.err.getvalue())

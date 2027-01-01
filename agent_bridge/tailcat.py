@@ -370,34 +370,36 @@ class Hub:
 
     receive = Tailcat.receive
     fail = Tailcat.fail
-    _put = Spoke._put
 
     def send(self, text: str) -> None:
         frame = f"{HUB}\t{_checked(text)}"
-        reached = self._pass_on(frame)
-        if not reached:
+        if not self._pass_on(frame):
             raise NotConnected("Not connected to any peer. The line was not sent.")
-        missing = frozenset(self.names) - reached
-        if missing != self._missing:
-            self._missing = missing
-            if missing:
-                print("Not connected, so not reached from here on: "
-                      f"{', '.join(sorted(missing))}.", file=sys.stderr, flush=True)
-            else:
-                print("Every peer is reached again.", file=sys.stderr, flush=True)
 
-    def _pass_on(self, frame: str, sender: Optional[str] = None) -> set:
+    def _pass_on(self, frame: str, sender: Optional[Link] = None) -> set:
         """Give a frame to every peer but its sender. Returns who took it."""
-        reached, slow = set(), []
-        # Under the lock, so that all peers get the lines in one order.
+        reached, slow, notice = set(), [], ""
+        # Under the lock, so that all peers get the lines in one order, and none
+        # from a connection that was replaced meanwhile.
         with self._lock:
+            if sender is not None and self._links.get(sender.name) is not sender:
+                return reached
             for link in self._links.values():
-                if link.name == sender:
+                if link is sender:
                     continue
                 if link.put(frame):
                     reached.add(link.name)
                 elif not link.dead.is_set():
                     slow.append(link)
+            missing = frozenset(self.names) - reached - {sender and sender.name}
+            # With nobody there at all, send() says so for each line.
+            if missing != self._missing and (reached or sender is not None):
+                self._missing = missing
+                notice = ("Not connected, so not reached from here on: "
+                          f"{', '.join(sorted(missing))}." if missing
+                          else "Every peer is reached again.")
+        if notice:
+            print(notice, file=sys.stderr, flush=True)
         for link in slow:
             print(f"{link.name} does not keep up. Its connection is dropped.",
                   file=sys.stderr, flush=True)
@@ -422,20 +424,37 @@ class Hub:
             self._met.add(name)
         if old is not None:
             old.close()
-        if again:
-            self._put(Reset(name))
+        # Before the reset, which waits if this side's own reader is slow: the peer
+        # must get its welcome regardless.
         _start(link.write)
         self.connected.set()
+        if again:
+            self._deliver(link, Reset(name))
         for line in lines:
             _, tab, text = line.partition("\t")
-            if self.closed.is_set() or self._links.get(name) is not link:
+            if self.closed.is_set():
                 break
             if not tab or not text or len(text) > LIMIT or line.startswith("\t"):
                 continue
-            self._pass_on(f"{name}\t{text}", sender=name)
-            self._put(Message(ROOM, name, text, PEER))
+            self._pass_on(f"{name}\t{text}", sender=link)
+            self._deliver(link, Message(ROOM, name, text, PEER))
         self._drop(link)
         sock.close()
+
+    def _deliver(self, link: Link, item) -> None:
+        """To this side's own agent. Nothing from a replaced connection may follow
+        the reset of the new one: an old role claim would stand again. So the
+        check and the put are one step, also after waiting for a slow reader."""
+        while not self.closed.is_set():
+            with self._lock:
+                if self._links.get(link.name) is not link:
+                    return
+                try:
+                    self._inbox.put_nowait(item)
+                    return
+                except queue.Full:
+                    pass
+            time.sleep(0.05)
 
     def _greet(self, name: str, sock: socket.socket, lines: Iterator[str]) -> bool:
         """Say nothing until the peer has shown that it speaks group form: one in

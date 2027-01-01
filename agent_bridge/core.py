@@ -20,6 +20,7 @@ NO_ROLE = "none"     # announced by a side started without --role
 # is the only thing sent without being typed; typed lines are limited too,
 # because two agents answering each other never stop by themselves.
 ACKS_PER_MINUTE = 5
+GROUP_ACKS_PER_MINUTE = 10  # merged, and enough for seven agents joining one by one
 SENDS_PER_MINUTE = 20      # Telegram's own limit for one bot in one group
 GATHER = 1.0               # seconds a group answer waits, to serve several at once
 MAX_RETRY = 30.0           # seconds between attempts to send a role frame
@@ -308,7 +309,7 @@ class Session:
         self.roles: Optional[RoleSender] = None     # group form, while running
         self.peer: Optional[str] = None
         self.reply_due = False
-        self.acks = RateLimit(ACKS_PER_MINUTE)
+        self.acks = RateLimit(GROUP_ACKS_PER_MINUTE if group else ACKS_PER_MINUTE)
         self.warnings = RateLimit(ACKS_PER_MINUTE)
         self.sends: Optional[RateLimit] = None      # the limit on typed lines
 

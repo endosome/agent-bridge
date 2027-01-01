@@ -43,8 +43,9 @@ plan, the decisions and what is left. The git log says what changed and why.
   role `ack`.
 - **Of failed sends, only a 429 is sent again**, because Telegram did not accept
   the message: up to 3 times, unless the wait is over a minute. Re-sending
-  anything else could repeat an order. A role `ack` is never re-sent, so that
-  the listener does not wait on it. Receiving does retry by itself.
+  anything else could repeat an order. Between two agents a role `ack` is never
+  re-sent, so that the listener does not wait on it. In group form role frames have a
+  thread of their own and are repeated after any temporary failure, which is harmless. Receiving does retry by itself.
 - **In group form only the named master has authority** (`--master`), and a side in
   two-agent form must never read a group line as its own, nor the other way round. That
   is why a typed `/msg@` is refused, why a hub says nothing before the hello, and why

@@ -5,8 +5,9 @@ merged.** Left to do before a merge:
 
 - the live Telegram test with three bots, which needs a third bot;
 - the test with three real agents that have only the README;
-- an independent review of the code;
 - the two-agent live levels once more.
+
+An independent review of the code found no blocker; its findings are fixed.
 
 Written against `3ef3512`; [README.md](../README.md) says what the bridge does.
 

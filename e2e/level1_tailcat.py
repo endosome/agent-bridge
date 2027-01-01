@@ -250,6 +250,14 @@ class Group(Three, Tailcat):
         self.hears(c, "a", a, "(DIRECTIVE) ")
         a.expect("Every peer is reached again", "err")
 
+    def test_an_idle_group_link_is_kept_alive(self):
+        a, b, c = self.team()
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+        time.sleep(26)                  # more than the 20 seconds of silence allowed
+        for side in (a, b, c):
+            self.assertNotIn("may have been missed", side.err)
+
     def test_an_unknown_master_is_refused(self):
         self.member("a", "master")
         env = {**self.env, "AGENT_BRIDGE_TAILCAT_KEY": "key-b"}
@@ -261,6 +269,7 @@ class Group(Three, Tailcat):
     def test_emoji_at_the_limit_and_the_last_word(self):
         a, b, c = self.team()
         self.hears(b, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
         self.hears(c, "b", b, "(suggestion) ")
         longest = "\U0001F600" * 4096
         b.write(longest)

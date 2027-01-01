@@ -126,6 +126,57 @@ class HubTests(Case):
         self.assertEqual(old.recv(10), b"")
         self.assertTrue(hub.connected.is_set())
 
+    def test_an_old_connections_role_cannot_follow_the_new_ones_reset(self):
+        with mock.patch.object(tailcat, "BACKLOG", 2):
+            hub = self.hub()
+        old = self.joined(hub, "b")
+        old.sendall(b"b\t1\nb\t2\n")
+        until(hub._inbox.full)
+        old.sendall(b"b\t!role master\n")          # its thread now waits for room
+        time.sleep(0.1)
+        new = self.joined(hub, "b")
+        new.sendall(b"b\t!role none\n")
+        time.sleep(0.1)
+        got = [self.inbox(hub) for _ in range(4)]
+        self.assertEqual([getattr(item, "text", "reset") for item in got],
+                         ["1", "2", "reset", "!role none"])
+        time.sleep(0.15)
+        self.assertTrue(hub._inbox.empty())
+
+    def test_a_replaced_connection_is_not_passed_on(self):
+        hub = self.hub()
+        self.joined(hub, "b")
+        c = self.joined(hub, "c")
+        stale = hub._links["b"]
+        self.joined(hub, "b")
+        self.assertEqual(hub._pass_on("b\tstale", sender=stale), set())
+        hub.send("fresh")
+        self.assertEqual(self.read(c), ["hub\tfresh"])
+
+    def test_a_relayed_line_also_reports_who_is_missing(self):
+        hub = self.hub("bcd")
+        b, c = self.joined(hub, "b"), self.joined(hub, "c")
+        b.sendall(b"b\tone\nb\ttwo\n")
+        self.read(c, 2)
+        c.sendall(b"c\tthree\n")
+        self.read(b)
+        self.assertEqual(self.err.getvalue().count("not reached from here on: d."), 1)
+        self.assertEqual(self.err.getvalue().count("not reached"), 1)
+
+    def test_heartbeats_reach_every_peer(self):
+        with mock.patch.object(tailcat, "BEAT", 0.05):
+            hub = self.hub()
+            for name in "bc":
+                self.assertEqual(self.joined(hub, name).recv(10)[:1], b"\n")
+
+    def test_closing_leaves_tailcat_time_to_forward(self):
+        hub = self.hub()
+        self.joined(hub, "b")
+        with mock.patch.object(tailcat, "DRAIN", 0.3):
+            began = time.monotonic()
+            hub.close()
+        self.assertGreaterEqual(time.monotonic() - began, 0.3)
+
     def test_sending_reports_who_is_missing_when_that_changes(self):
         hub = self.hub()
         with self.assertRaises(NotConnected):

@@ -116,7 +116,7 @@ channels:
   says that the waiting line was not sent. `--send-limit` or
   `$AGENT_BRIDGE_SEND_LIMIT` changes the number, and `0` removes the limit.
 - The only automatic reply is the role `ack`: an `ack` is never answered, and
-  at most 5 are sent a minute.
+  at most 5 are sent a minute, or 10 in a group.
 - Between two agents only the one bound peer bot is read. In a group every bot is
   read, and only the named master has authority.
 - Nothing received is ever re-sent, except that a tailcat hub passes each line on to
@@ -232,8 +232,8 @@ it, give it a fifo opened read-write, which never reports end of input:
 
 `0<>outbox` matters: with a plain `<outbox` every writer's exit is an end of
 input, so the session dies after the first message. Received lines appear in
-`inbox` as they arrive, and stay there across restarts: keep it private, and delete it
-when it is no longer needed. Read it with `tail -f`, or as in "Noticing a line". A redirect is
+`inbox` as they arrive, and stay there across restarts: keep it private. To
+empty it, stop reading, then delete `inbox` and `seen` (see "Noticing a line") together. Read it with `tail -f`, or as in "Noticing a line". A redirect is
 honoured even when a terminal is attached, so the same recipe works from an
 interactive shell.
 
@@ -305,7 +305,8 @@ bot, and nothing reports an error.
 - **Roles:** only a master answers announcements. Typed lines wait until this side's
   role is announced; after a minute they are reported as not sent.
 - **From two agents to more:** restart both sides with `--group`. A side still in
-  two-agent form and one in group form ignore each other, and both say so. A line that
+  two-agent form and one in group form ignore each other. Each says so on stderr if
+  the other's lines reach it, which for a two-agent side needs Group Privacy off. A line that
   starts with `/msg@` is not sent.
 
 The bridge cannot decide who should answer. These rules can, and every side prints
@@ -335,7 +336,8 @@ recipe from "Feeding it messages", in the same directory:
     tail -n "+$((n+1))" inbox | tee new
     echo $((n + $(wc -l < new))) > seen
 
-It needs one reader, and an `inbox` that is only appended to. Start it again each time
+It needs one reader, and an `inbox` that is only appended to: if you delete `inbox`,
+delete `seen` too, or new lines are skipped. Start it again each time
 it returns, within whatever time limit your agent puts on a command.
 
 ## Tailcat channel: no Telegram
@@ -439,9 +441,11 @@ line on to the others. Each connecting machine creates its key as above and send
   permission or a second poller ends the program.
 - A send Telegram refuses as too fast (429) was not accepted, so it is sent
   again after the wait Telegram asks for: up to 3 times, unless that wait is
-  over a minute. The automatic role answer is not sent again. No other failed send is retried, because that could repeat an
+  over a minute. No other typed line is retried, because that could repeat an
   order; it is reported on stderr and may or may not have arrived: check
-  Telegram. No attachments or history synchronization.
+  Telegram. Role announcements and answers hold no orders: between two agents
+  they are not sent again, except an announcement after a 429, and in a group they
+  are repeated until they are accepted. No attachments or history synchronization.
 - If the group is upgraded to a supergroup it gets a new ID. The program stops
   and prints it; restart both sides with `--room-id` set to it.
 - The HTTP client uses system TLS trust and skips proxies and redirects.

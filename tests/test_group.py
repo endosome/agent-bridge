@@ -366,6 +366,29 @@ class RunTests(Quiet):
         self.assertIn("Not connected. The line was not sent.", err)
         self.assertLess(time.monotonic() - began, 5)
 
+    def test_the_listener_starts_after_the_opening_announcement(self):
+        channel, order = Channel(), []
+        send = channel.send
+        channel.send = lambda text: (time.sleep(0.1), order.append(text), send(text))
+        with mock.patch("builtins.input", side_effect=EOFError), \
+                mock.patch.object(cli, "listen", lambda *a: order.append("listening")), \
+                self.assertRaises(EOFError):
+            cli.run(channel, Session(WORKER, group=True), notes=io.StringIO())
+        until(lambda: len(order) == 2)
+        self.assertEqual(order, ["!role worker", "listening"])
+
+    def test_a_reconnect_while_the_send_limit_waits_holds_the_line_again(self):
+        channel = Channel()
+        channel.gate = Gate()
+        limit = RateLimit(20)
+        limit.wait = channel.gate.close             # the connection is replaced there
+        with mock.patch("builtins.input", side_effect=["hello", EOFError]), \
+                mock.patch.object(cli, "GATE_WAIT", 0.1), \
+                mock.patch.object(cli, "listen"), self.assertRaises(EOFError):
+            cli.run(channel, Session(WORKER, group=True), notes=io.StringIO(), limit=limit)
+        self.assertEqual(channel.sent, ["!role worker"])
+        self.assertIn("The line was not sent.", self.err.getvalue())
+
     def test_a_role_refused_for_good_ends_the_program_with_1(self):
         channel = Channel(errors=[BridgeError("HTTP 403.")])
         channel.receive = lambda: iter(threading.Event().wait, None)
