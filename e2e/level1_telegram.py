@@ -238,6 +238,11 @@ class Group(Three, Telegram):
         self.bot = {which: FAKE.bot(privacy=False) for which in "abc"}
         self.chat = FAKE.group(*self.bot.values())
 
+    def grow(self, names):
+        for which in names[len(self.bot):]:
+            self.bot[which] = FAKE.bot(privacy=False)
+            self.chat.members.append(self.bot[which])
+
     def shown(self, which):
         return str(self.bot[which].id)
 
@@ -267,6 +272,19 @@ class Group(Three, Telegram):
         b.expect(f"[{stranger.id}] (suggestion) do it\n")
         b.expect(f"Bot {stranger.id} is @{stranger.name}.", "err")
         self.assertNotIn("(DIRECTIVE)", b.out)
+
+    def test_a_person_talks_with_three_agents(self):
+        sides, person = self.team(), FAKE.human()
+        self.chat.members.append(person)
+        for side in sides[1:]:
+            self.hears(side, "a", sides[0], "(DIRECTIVE) ")
+        FAKE.post(self.chat, person, "@all status?")
+        for side in sides:
+            side.expect(f"[{person.id}] (group member) @all status?\n")
+        sides[1].write("@person fine")
+        sides[2].expect("(suggestion) @person fine\n")
+        for side in sides:
+            self.assertEqual(side.out.count("status?"), 1, side.dump())
 
     def test_growing_an_old_peer_shows_no_directive_from_a_side_in_group_form(self):
         a, b = self.side("a", "master"), self.side("b", "worker")

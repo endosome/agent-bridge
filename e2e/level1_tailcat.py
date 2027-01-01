@@ -177,6 +177,10 @@ def key_of(name):
 
 class Group(Three, Tailcat):
     """Side "a" is the hub."""
+    peers = "bc"
+
+    def grow(self, names):
+        self.peers = names[1:]
 
     def shown(self, which):
         return "hub" if which == "a" else which
@@ -185,7 +189,7 @@ class Group(Three, Tailcat):
         args = ["--channel", "tailcat"]
         if which == "a":
             args += ["--listen"]
-            for name in "bc":
+            for name in self.peers:
                 args += ["--peer-key", f"{name}={key_of('key-' + name)}"]
         else:
             args += ["--connect", "--hub"]

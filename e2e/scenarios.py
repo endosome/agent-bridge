@@ -138,7 +138,8 @@ class Three:
     """Three agents in one channel. A driver also provides:
 
     member(which, role, master=None)  start side "a", "b" or "c" in group form
-    shown(which)                      how the others see that side"""
+    shown(which)                      how the others see that side
+    grow(names)                       make room for more sides than these"""
 
     def team(self):
         a = self.member("a", "master")
@@ -163,6 +164,24 @@ class Three:
         time.sleep(1)
         for side in sides:
             self.assertEqual(side.out.count("once from"), 2, side.dump())
+            self.assertNotIn("!role", side.out)
+
+    def test_eight_agents_hear_each_other_once(self):
+        names = "abcdefgh"
+        self.grow(names)
+        sides = {"a": self.member("a", "master")}
+        sides.update((which, self.member(which, "worker", "a")) for which in names[1:])
+        for which in names[1:]:
+            self.hears(sides[which], "a", sides["a"], "(DIRECTIVE) ")
+        for which, side in sides.items():
+            side.write(f"once from {which}")
+        for which, side in sides.items():
+            for other in names.replace(which, ""):
+                label = "(DIRECTIVE)" if other == "a" else "(suggestion)"
+                side.expect(f"[{self.shown(other)}] {label} once from {other}\n")
+        time.sleep(1)
+        for side in sides.values():
+            self.assertEqual(side.out.count("once from"), 7, side.dump())
             self.assertNotIn("!role", side.out)
 
     def test_a_late_third_agent_learns_the_master(self):

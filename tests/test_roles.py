@@ -243,10 +243,10 @@ class CliTests(unittest.TestCase):
 
     def test_the_listener_passes_the_session_through(self):
         channel = Recorder([peer(ANNOUNCE + "master"), peer("go")])
-        printed = []
-        with patch("builtins.print", side_effect=lambda *a, **k: printed.append(a)):
+        with contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()):
             cli.listen(channel, threading.Event(), Session(WORKER))
-        self.assertIn(("[peer] (DIRECTIVE) go",), printed)
+        self.assertEqual(out.getvalue(), "[peer] (DIRECTIVE) go\n")
 
     def test_the_role_flag_is_optional_and_validated(self):
         self.assertIn("--role", open("agent_bridge/cli.py").read())
