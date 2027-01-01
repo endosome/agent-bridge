@@ -41,9 +41,10 @@ and corner-case review with its fixes. The git log says what changed and why.
   protocol.
 - **Nothing received is executed or sent back.** The one automatic reply is the
   role `ack`.
-- **Only a 429 is retried**, because Telegram did not accept the message.
-  Retrying anything else could repeat an order. A role `ack` is never re-sent,
-  so that the listener does not wait on it.
+- **Of failed sends, only a 429 is sent again**, because Telegram did not accept
+  the message: up to 3 times, unless the wait is over a minute. Re-sending
+  anything else could repeat an order. A role `ack` is never re-sent, so that
+  the listener does not wait on it. Receiving does retry by itself.
 - **Received lines are written straight to the stdout file descriptor**
   (`_emit` in `cli.py`). Going back to `print` brings back an abort when quitting
   mid-line and a hang behind a stalled reader.
