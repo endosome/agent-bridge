@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Iterator, Optional
 
-from .core import PEER, Binding, BridgeError, Message, safe
+from .core import PEER, Binding, BridgeError, Message, NotConnected, safe
 
 ROOM = "tailcat"
 SENDER = "peer"      # there is only one possible peer
@@ -62,7 +62,7 @@ class Tailcat:
         if len(text) > LIMIT or "\n" in text:
             raise BridgeError(f"A message is one line of at most {LIMIT} characters.")
         if not self.connected.is_set() or not self._write(text):
-            raise BridgeError("Not connected to the peer. The line was not sent.")
+            raise NotConnected("Not connected to the peer. The line was not sent.")
 
     def fail(self, reason: str) -> None:
         self.error = BridgeError(reason)      # raised once the backlog is read

@@ -4,12 +4,14 @@ import os
 import signal
 import sys
 import threading
+import time
 import warnings
 from getpass import GetPassWarning
 
 from . import tailcat, telegram
-from .core import (ROLES, SENDS_PER_MINUTE, Channel, BridgeError, RateLimit,
-                   Session, incoming, is_protocol_like, safe)
+from .core import (GROUP_RULES, ROLES, SENDS_PER_MINUTE, Channel, BridgeError,
+                   Gate, RateLimit, RoleSender, Session, incoming,
+                   is_protocol_like, safe)
 
 # Guided, prompts for what is missing; and direct, prompting for nothing.
 CHANNELS = {"telegram": telegram.setup}
@@ -21,6 +23,8 @@ TOKEN = "AGENT_BRIDGE_TOKEN"
 # The tailcat address holds a shared secret, so it is environment only too.
 ADDRESS = "AGENT_BRIDGE_TAILCAT_ADDR"
 PRINT_GRACE = 5      # seconds an exit waits for a line still being written
+ROLE_GRACE = 5       # seconds the listener waits for the opening announcement
+GATE_WAIT = 60       # seconds a typed line waits for the role to be announced
 
 
 def _emit(line: str) -> None:
@@ -61,6 +65,33 @@ def listen(channel: Channel, stopped: threading.Event,
             on_stop()
 
 
+class _Opening:
+    """Holds typed lines back, in group form, until the role is announced."""
+
+    def __init__(self, gate: Gate, channel: Channel):
+        self.gate = gate
+        # Set while somebody is there; a channel that always is has none.
+        self.connected = getattr(channel, "connected", None)
+        self.gave_up = False
+
+    def ready(self) -> bool:
+        if self.gate.wait():
+            self.gave_up = False
+            return True
+        end = time.monotonic() + (0 if self.gave_up else GATE_WAIT)
+        while self.connected is None or self.connected.is_set():
+            left = end - time.monotonic()
+            if left <= 0:
+                self.gave_up = True
+                print("This side's role is not announced yet. The line was not "
+                      "sent.", file=sys.stderr, flush=True)
+                return False
+            if self.gate.wait(min(left, 0.5)):
+                return True
+        print("Not connected. The line was not sent.", file=sys.stderr, flush=True)
+        return False
+
+
 class _ListenerStopped(Exception):
     pass
 
@@ -92,13 +123,32 @@ def run(channel: Channel, session: Session = None, notes=None,
                 signal.pthread_kill(main_thread, signal.SIGUSR1)
                 finished.wait(0.5)
 
-    status, held, sending = 1, None, None
+    def failed(error):
+        print(error, file=sys.stderr, flush=True)
+        stopped.set()
+        if wake is not None:
+            wake()
+
+    status, held, sending, opening = 1, None, None, None
     try:
         if session is not None:
             session.sends = limit
-            if limit is not None:
+            if limit is not None and not session.group:
                 limit.record()          # the announcement
             print(session.summary(), file=notes, flush=True)
+        if session is not None and session.group:
+            identity = getattr(channel, "identity", None)
+            if identity:
+                print(f"You are {safe(identity)}.", file=sys.stderr)
+            print(GROUP_RULES, file=sys.stderr, flush=True)
+            # A channel that can lose its connection brings its own gate.
+            gate = getattr(channel, "gate", None) or Gate()
+            opening = _Opening(gate, channel)
+            session.roles = RoleSender(channel, session, gate, failed)
+            session.roles.start()
+            session.roles.announce()
+            gate.wait(ROLE_GRACE)
+        elif session is not None:
             try:
                 channel.send(session.announcement())
             except BridgeError as error:
@@ -122,14 +172,21 @@ def run(channel: Channel, session: Session = None, notes=None,
                 print("Lines starting with !role belong to the role protocol. "
                       "The line was not sent.", file=sys.stderr, flush=True)
             elif line.strip():
+                held = line
+                if opening is not None and not opening.ready():
+                    held = None         # reported there
+                    continue
                 if limit is not None:
                     if limit.delay():
                         print(f"Sending is limited to {limit.count} lines a minute, "
                               "so that two agents cannot flood each other. Waiting.",
                               file=sys.stderr, flush=True)
-                    held = line
                     limit.wait()
-                    held = None
+                    # That may have been long enough for a reconnect.
+                    if opening is not None and not opening.ready():
+                        held = None
+                        continue
+                held = None
                 sending = line
                 try:
                     channel.send(line)
