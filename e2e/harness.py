@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 NO_MATCH = 3     # the filter may be meant for the other channel
-RECEIVED = re.compile(r"^\[(peer|[0-9]+)\] ")
+RECEIVED = re.compile(r"^\[(peer|[0-9]+|[a-z0-9-]{1,16})\] ")
 
 # The README's recipe, plus a record of the exit status.
 FIFO = ('setsid bash "$@" 0<>outbox >>inbox 2>>log & echo $! >pid; '

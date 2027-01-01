@@ -12,7 +12,10 @@ locally, before a release.
 
 ## Level 1: offline
 
-- **tailcat** needs no Docker: `fake_tailcat.py` stands in for the binary.
+- **tailcat** needs no Docker: `fake_tailcat.py` stands in for the binary. For a group
+  it runs the helper for each connection, with the client's key, as 0.8.0 does.
+- `scenarios.py` holds what every channel must do: `Shared` for two agents, `Three` for
+  a group.
 - **Telegram** runs in a container with no network, where `api.telegram.org`
   is `fake_telegram.py` on 127.0.0.1 and `SSL_CERT_FILE` trusts a CA made for
   the run. Building the image the first time needs the Internet.
@@ -36,6 +39,9 @@ test our own escaping. Everything else is assumed:
   for one of them, under the same addressing rule.
 - `date` and the `Date` header come from one clock.
 - A send answered with 429 was not delivered, so sending it again is safe.
+- A bot with Group Privacy off gets other bots' plain lines. Seen live on 2027-01-01,
+  but only after the bot had been added to the group again. That the receiving bot needs
+  Bot-to-Bot mode itself is only documented.
 - The status codes and `parameters` for 401, 403, 429, a webhook and a group
   upgrade, and that the upgrade notice reaches the bots.
 

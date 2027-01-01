@@ -142,5 +142,33 @@ class LiveTailcat(unittest.TestCase):
         self.assertEqual(master.quit(), 0)
 
 
+    def test_three_agents_through_the_hub(self):
+        keys = {name: docker("exec", self.box["b"], "tailcat", "genkey", "--client",
+                             f"--key=group-{name}") for name in "bc"}
+        hub = self.side("a", "--listen", "--role", "master", *(
+            part for name in "bc" for part in ("--peer-key", f"{name}={keys[name]}")))
+        b, c, stranger = (self.side(
+            "b", "--connect", "--hub", "--role", "worker", "--master", "hub",
+            env=[f"AGENT_BRIDGE_TAILCAT_ADDR={self.address}",
+                 f"AGENT_BRIDGE_TAILCAT_KEY={key}"])
+            for key in ("group-b", "group-c", "agent-bridge"))
+        for side in (hub, b, c):
+            side.expect("Paired", "err")
+        time.sleep(3)
+        for side, name in ((hub, "hub"), (b, "b"), (c, "c")):
+            side.write(f"@all from {name}")
+        b.expect("[hub] (DIRECTIVE) @all from hub\n")
+        c.expect("[hub] (DIRECTIVE) @all from hub\n")
+        b.expect("[c] (suggestion) @all from c\n")
+        c.expect("[b] (suggestion) @all from b\n")
+        for name in "bc":
+            hub.expect(f"[{name}] (suggestion) @all from {name}\n")
+        self.assertNotIn("Paired", stranger.err)
+        hub.write("the last word\n/quit")
+        self.assertEqual(hub.process.wait(60), 0)
+        for side in (b, c):
+            side.expect("[hub] (DIRECTIVE) the last word\n")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

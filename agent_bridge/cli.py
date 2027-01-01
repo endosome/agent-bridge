@@ -243,9 +243,12 @@ def main() -> int:
                       help="tailcat: wait for the one client named by --peer-key")
     side.add_argument("--connect", action="store_true",
                       help=f"tailcat: dial the address in ${ADDRESS}")
-    parser.add_argument("--peer-key",
-                        default=os.environ.get("AGENT_BRIDGE_TAILCAT_PEER_KEY"),
-                        help="tailcat: the connecting side's public nodekey")
+    parser.add_argument("--peer-key", action="append",
+                        help="tailcat: the connecting side's public nodekey. For a "
+                             "group, repeat it as NAME=nodekey:...; this side is "
+                             "then the hub")
+    parser.add_argument("--hub", action="store_true",
+                        help="tailcat: with --connect, the listener is a hub")
     parser.add_argument("--role", choices=sorted(ROLES),
                         default=os.environ.get("AGENT_BRIDGE_ROLE") or None,
                         help="declare this side master or worker; "
@@ -262,8 +265,9 @@ def main() -> int:
                         help="Telegram: three or more agents; every bot in the "
                              "group is heard, without authority")
     parser.add_argument("--master",
-                        help="with --group and --role worker: the numeric id of "
-                             "the one bot whose lines are directives")
+                        help="in a group, with --role worker: the one agent whose "
+                             "lines are directives; a bot's numeric id, or on "
+                             "tailcat a name")
     parser.add_argument("--peer-id",
                         help="the peer bot's numeric id")
     parser.add_argument("--peer", dest="peer_name",
@@ -281,14 +285,21 @@ def main() -> int:
     if not direct and (args.listen or args.connect):
         parser.error("--listen and --connect belong to --channel tailcat.")
     if args.group and direct:
-        parser.error("--group belongs to --channel telegram.")
+        parser.error("--group belongs to --channel telegram. On tailcat, name each "
+                     "--peer-key, and connect with --hub.")
+    if args.hub and not args.connect:
+        parser.error("--hub belongs to --channel tailcat --connect.")
+    keys = args.peer_key or os.environ.get(
+        "AGENT_BRIDGE_TAILCAT_PEER_KEY", "").split(",")
+    serves = args.listen and (len(keys) > 1 or "=" in keys[0])
+    grouped = args.group or args.hub or serves
     if args.group and (args.peer_id or args.peer_name or args.peer):
         parser.error("--group takes no peer: every bot in the group is heard. "
                      "A worker names its master with --master.")
-    if args.master and not (args.group and args.role == WORKER):
-        parser.error("--master needs --group and --role worker.")
+    if args.master and not (grouped and args.role == WORKER):
+        parser.error("--master needs a group and --role worker.")
     master = args.master
-    if args.group and args.role == WORKER:
+    if grouped and args.role == WORKER:
         master = master or os.environ.get("AGENT_BRIDGE_MASTER") or None
     if args.group:
         for name in ("AGENT_BRIDGE_PEER_ID", "AGENT_BRIDGE_PEER"):
@@ -323,9 +334,17 @@ def main() -> int:
             return run(channel, Session(args.role, group=True, master=master),
                        notes=sys.stderr if unattended else None, interrupt=True,
                        limit=limit)
+        if grouped:
+            channel = (tailcat.listen_hub(tailcat.named_keys(keys)) if serves
+                       else tailcat.connect(os.environ.get(ADDRESS), hub=True))
+            if master and master not in channel.names:
+                raise BridgeError(f"No agent here is called {safe(master)}. There is: "
+                                  f"{', '.join(channel.names)}.")
+            return run(channel, Session(args.role, group=True, master=master),
+                       notes=sys.stderr, interrupt=True, limit=limit)
         session = Session(args.role)
         if direct:
-            channel = (tailcat.listen(args.peer_key) if args.listen
+            channel = (tailcat.listen(keys[0]) if args.listen
                        else tailcat.connect(os.environ.get(ADDRESS)))
             return run(channel, session, notes=sys.stderr, interrupt=True,
                        limit=limit)

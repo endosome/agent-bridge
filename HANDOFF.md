@@ -9,9 +9,9 @@ Written 2027-01-01. The code described here is that of commit `f3e9271`. Check
 
 ## State
 
-The planned work is finished and nothing is half done: both channels, the
-end-to-end tests, the rename to agent-bridge, loop protection, and a security
-and corner-case review with its fixes. The git log says what changed and why.
+Two agents: finished. Three or more agents in one channel: written on the branch
+`multi-agent`, not merged. [docs/multi-agent-plan.md](docs/multi-agent-plan.md) has the
+plan, the decisions and what is left. The git log says what changed and why.
 
 ## Where things are
 
@@ -45,6 +45,10 @@ and corner-case review with its fixes. The git log says what changed and why.
   the message: up to 3 times, unless the wait is over a minute. Re-sending
   anything else could repeat an order. A role `ack` is never re-sent, so that
   the listener does not wait on it. Receiving does retry by itself.
+- **In group form only the named master has authority** (`--master`), and a side in
+  two-agent form must never read a group line as its own, nor the other way round. That
+  is why a typed `/msg@` is refused, why a hub says nothing before the hello, and why
+  the hello begins with `!role none ack`.
 - **Received lines are written straight to the stdout file descriptor**
   (`_emit` in `cli.py`). Going back to `print` brings back an abort when quitting
   mid-line and a hang behind a stalled reader.

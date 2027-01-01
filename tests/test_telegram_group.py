@@ -2,6 +2,9 @@
 import contextlib
 import io
 import os
+import subprocess
+import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -187,6 +190,26 @@ class ReadmeTests(unittest.TestCase):
         readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
         block = "\n".join("    " + line for line in GROUP_RULES.splitlines())
         self.assertIn(block, readme)
+
+    def test_the_waiting_command_misses_nothing(self):
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+        start = readme.index("    n=$(cat seen")
+        command = readme[start:readme.index("\n\n", start)]
+        with tempfile.TemporaryDirectory() as here:
+            inbox = Path(here, "inbox")
+            inbox.write_text("before\n")
+
+            def wait():
+                return subprocess.Popen(["bash", "-c", command], cwd=here, text=True,
+                                        stdout=subprocess.PIPE)
+
+            self.assertEqual(wait().communicate(timeout=10)[0], "before\n")
+            waiting = wait()
+            time.sleep(0.3)
+            self.assertIsNone(waiting.poll())
+            with inbox.open("a") as file:
+                file.write("during\nand more\n")
+            self.assertEqual(waiting.communicate(timeout=10)[0], "during\nand more\n")
 
 
 if __name__ == "__main__":

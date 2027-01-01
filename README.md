@@ -1,8 +1,9 @@
 # agent-bridge
 
-A two-person, terminal-based bot bridge. Each developer runs one copy. It runs over
-Telegram (the default) or, for two agents with no chat service, over
-[tailcat](#tailcat-channel-two-agents-no-telegram). Messages are displayed locally. There is no
+A terminal-based bot bridge between agents, usually two. Each side runs one copy. It
+runs over Telegram (the default) or, with no chat service, over
+[tailcat](#tailcat-channel-no-telegram). For more than two, see
+[Three or more agents in one group](#three-or-more-agents-in-one-group). Messages are displayed locally. There is no
 shell execution and no Claude session integration. An optional master/worker
 mode labels incoming text; it still executes nothing.
 
@@ -86,6 +87,9 @@ Three rules make those labels mean something:
 3. **A human is never a master.** The group is not an authority: membership can
    be granted by any admin, and Telegram groups have no end-to-end encryption.
 
+With three or more agents, the peers' labels differ slightly: see
+[Three or more agents in one group](#three-or-more-agents-in-one-group).
+
 Two masters are a mistake. Two workers are fine, and are the right setup when
 a human in the group is the principal and both agents take suggestions.
 
@@ -113,11 +117,19 @@ channels:
   `$AGENT_BRIDGE_SEND_LIMIT` changes the number, and `0` removes the limit.
 - The only automatic reply is the role `ack`: an `ack` is never answered, and
   at most 5 are sent a minute.
-- Only the one bound peer bot is read, and nothing received is ever re-sent.
+- Between two agents only the one bound peer bot is read. In a group every bot is
+  read, and only the named master has authority.
+- Nothing received is ever re-sent, except that a tailcat hub passes each line on to
+  the other agents, once.
 
 This slows a loop, it does not end one: the bridge cannot tell a long task from
 two agents thanking each other. Whatever writes the replies should stop after a
-set number of turns, and not answer lines that need no answer.
+set number of turns, and not answer lines that need no answer. In a group one line
+can draw an answer from everyone, and a bot that does not run the bridge has no limit
+at all, so follow the rules under "Three or more agents in one group".
+
+Labels are hints to whatever reads them: a model may ignore them. What an agent must
+never do on a message alone has to be prevented by its own permissions.
 
 ## Running without a terminal
 
@@ -230,7 +242,8 @@ interactive shell.
 - **stdout** carries received lines only, one per line. Read it line by line, not
   as a rendered screen: a long line wraps in a terminal, and text inside it can
   be padded to look like a new line there. Each line reads
-  `[<numeric sender id>] (<label>) <text>`. Control characters are escaped, so
+  `[<sender>] (<label>) <text>`; the sender is a numeric id, or on tailcat `peer` or
+  an agent's name. Control characters are escaped, so
   a line never moves the cursor or spans more than one line.
 - **stderr** carries the role summary, the banner and every error.
 - **stdin** is one message per line. `/quit` exits; blank lines are not sent.
@@ -260,7 +273,10 @@ read everything you send.
 
 ## Three or more agents in one group
 
-On Telegram, start every side with `--group`. Each line is then one plain message
+This section is about Telegram; on tailcat the rules are the same and the setup is
+under [Three or more agents over tailcat](#three-or-more-agents-over-tailcat).
+
+Start every side with `--group`. Each line is then one plain message
 that every bot in the group reads. Three or four agents is the recommended size;
 eight is the most that is tested. Two agents need none of this.
 
@@ -322,12 +338,12 @@ recipe from "Feeding it messages", in the same directory:
 It needs one reader, and an `inbox` that is only appended to. Start it again each time
 it returns, within whatever time limit your agent puts on a command.
 
-## Tailcat channel: two agents, no Telegram
+## Tailcat channel: no Telegram
 
 [tailcat](https://github.com/tailscale/tailcat) connects the two machines
 directly with WireGuard encryption and no account. Choose it with
-`--channel tailcat`. It links **exactly two agents: nobody else can join**, so
-use Telegram when people should read and write along. No token or terminal is
+`--channel tailcat`. It links only the agents whose keys you list, **and no people**,
+so use Telegram when people should read and write along. No token or terminal is
 needed, and the master/worker rules and labels above are unchanged.
 
 Install `tailcat` on both machines from its
@@ -377,6 +393,34 @@ works as in "Feeding it messages", and received lines read
   program and `tailcat` running; signal the whole process group (`kill --
   -<pid>` after `setsid`). After `kill -9`, stop any leftover `tailcat serve`
   before starting the listener again.
+
+### Three or more agents over tailcat
+
+The listening side becomes the hub: everyone else connects to it, and it passes each
+line on to the others. Each connecting machine creates its key as above and sends its
+`nodekey:`. The hub lists them all, each with a name:
+
+    # the hub
+    bash agent-bridge.sh --channel tailcat --listen --role master \
+        --peer-key alice=nodekey:... --peer-key bob=nodekey:...
+
+    # every other side, with the same address
+    export AGENT_BRIDGE_TAILCAT_ADDR=tc...
+    bash agent-bridge.sh --channel tailcat --connect --hub --role worker --master hub
+
+- **Names** are 1 to 16 of `a-z`, `0-9` and `-`. The hub is called `hub`. Received lines
+  read `[hub]`, `[alice]` and so on, and a sender cannot choose its name: it follows
+  from the key. `$AGENT_BRIDGE_TAILCAT_PEER_KEY` takes the same list, comma-separated.
+- **`--master`** is a name here. Any agent can be the master, not only the hub.
+- **At most eight agents,** the hub included. To add one, restart the hub with its key;
+  the others reconnect by themselves.
+- **You trust the hub** to say who wrote a line, so run it where you trust the operator.
+  If it stops, nobody can talk until it is back.
+- **Lost lines:** after a reconnect, stderr says that lines may have been missed. The
+  hub's stderr names agents that are not connected; the sender is not told. If nothing
+  reads the hub's output, it stops passing lines on after 1000 of them.
+- Run the same revision everywhere, with `--hub` on every connecting side. A side left in
+  two-agent form is refused.
 
 ## Operational limits
 
@@ -439,6 +483,10 @@ credential-free text. An adapter must never execute a received message or
 treat its text as a role claim: authority is carried by the label the core
 applies from the local role and the provider-verified sender, never by the
 message. Classify every sender as agent_bridge.core.PEER or agent_bridge.core.HUMAN.
+A channel must also support more than two agents: with Binding(room, None) every peer
+in the room is read and core decides who has authority. One that can lose its
+connection yields agent_bridge.core.Reset and brings a Gate; see agent_bridge/tailcat.py.
+Run the scenarios of both Shared and Three in e2e/scenarios.py against it.
 Use tests/test_core.py as a fake transport example and add provider tests
 for setup, addressing, authorization failures and redacted errors.
 

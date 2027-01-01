@@ -6,6 +6,11 @@ as the peer, and allows exactly one client key. The connecting side runs it with
 one end of a socket pair as stdin and stdout. Both then speak the same protocol:
 one message per line, and an empty line as a heartbeat, because tailcat does not
 report a peer that dies.
+
+In group form the listening side is a hub. tailcat starts a small helper for each
+connection and tells it the client's verified key, which the helper passes on. Lines
+are then frames, `<from><TAB><text>`, and the hub sets <from> from that key. An empty
+<from> marks a control frame, which no typed line can become.
 """
 import atexit
 import os
@@ -19,9 +24,10 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Iterator, Optional
+from typing import Dict, Iterator, List, Optional
 
-from .core import PEER, Binding, BridgeError, Message, NotConnected, safe
+from .core import (ACK, ANNOUNCE, NO_ROLE, PEER, Binding, BridgeError, Gate,
+                   Message, NotConnected, Reset, safe)
 
 ROOM = "tailcat"
 SENDER = "peer"      # there is only one possible peer
@@ -32,6 +38,43 @@ RETRY = 2.0          # seconds before dialling again
 QUICK = 10.0         # a tailcat that fails this soon will not succeed on retry
 BACKLOG = 1000       # lines held for a slow reader before the peer has to wait
 DRAIN = 1.0          # seconds tailcat gets to forward the last line before it stops
+
+HUB = "hub"          # the listening side's name in group form
+MAX_AGENTS = 8       # the hub included
+VERSION = "1"        # of the group format below
+# The first line makes a listener in two-agent form drop the role it remembers, or
+# it would show the second one as a directive.
+HELLO = f"{ANNOUNCE}{NO_ROLE}{ACK}\n\thello {VERSION}\n".encode()
+
+# Run by tailcat for each connection in group form, with the connection as stdin
+# and stdout. It names the client by the key tailcat verified, then only copies.
+HELPER = """
+import os, socket, sys, threading
+s = socket.socket(socket.AF_UNIX)
+s.connect(sys.argv[1])
+s.sendall(os.environ["TAILCAT_PEER_KEY"].encode() + b"\\n")
+def up():
+    try:
+        while True:
+            data = os.read(0, 65536)
+            if not data:
+                break
+            s.sendall(data)
+        s.shutdown(socket.SHUT_WR)
+    except OSError:
+        pass
+threading.Thread(target=up, daemon=True).start()
+try:
+    while True:
+        data = s.recv(65536)
+        if not data:
+            break
+        while data:
+            data = data[os.write(1, data):]
+except OSError:
+    pass
+os._exit(0)
+"""
 
 
 class Tailcat:
@@ -56,7 +99,8 @@ class Tailcat:
                 if self.error:
                     raise self.error
                 continue
-            yield Message(ROOM, SENDER, item, PEER)
+            yield (Message(ROOM, SENDER, item, PEER) if isinstance(item, str)
+                   else item)
 
     def send(self, text: str) -> None:
         if len(text) > LIMIT or "\n" in text:
@@ -158,6 +202,318 @@ class Tailcat:
             self._write("")
 
 
+def _lines(sock: socket.socket) -> Iterator[str]:
+    """Lines until the connection ends, or stops speaking this protocol."""
+    buffered = b""
+    while True:
+        try:
+            chunk = sock.recv(65536)
+        except OSError:
+            return
+        if not chunk:
+            return
+        *lines, buffered = (buffered + chunk).split(b"\n")
+        for line in lines:
+            yield line.decode("utf-8", "replace")
+        if len(buffered) > 4 * LIMIT + 64:      # the longest text and its header
+            return
+
+
+def _checked(text: str) -> str:
+    if len(text) > LIMIT or "\n" in text:
+        raise BridgeError(f"A message is one line of at most {LIMIT} characters.")
+    return text
+
+
+class Spoke(Tailcat):
+    """A connecting side in group form. Whatever it knew about the others may be
+    out of date after a reconnect, so it then forgets and announces again."""
+
+    def __init__(self):
+        super().__init__()
+        self.binding = Binding(ROOM, None)
+        self.gate = Gate()
+        self.name, self.names = "", ()
+        self.identity = ""
+        self._met = False
+
+    def attach(self, sock: socket.socket) -> bool:
+        sock.settimeout(SILENCE)
+        welcomed = False
+        try:
+            sock.sendall(HELLO)
+        except OSError:
+            return False
+        for line in _lines(sock):
+            if self.closed.is_set():
+                break
+            if welcomed:
+                self._frame(line)
+                continue
+            if not self._welcome(line):
+                break
+            welcomed, again = True, self._met
+            self._met = True
+            with self._lock:
+                self._sock = sock
+            # In this order: whoever sees the connection finds the gate closed.
+            self.gate.close()
+            if again:
+                self._put(Reset())
+            self.connected.set()
+        self._drop(sock)
+        return welcomed
+
+    def _welcome(self, line: str) -> bool:
+        words = line.split(" ")
+        if words[0] == "\tversion":
+            self.fail("The hub uses another version of the group format. Run the same "
+                      "revision on every side.")
+            return False
+        if len(words) != 4 or words[:2] != ["\twelcome", VERSION]:
+            self.fail("The listener is not a hub. Start it with a name for each key, "
+                      "or start this side without --hub.")
+            return False
+        name, others = words[2], words[3].split(",")
+        if (len(others) >= MAX_AGENTS or not all(map(_is_name, [name, *others]))
+                or name in others):
+            self.fail("The hub sent an invalid list of names.")
+            return False
+        if self.name not in ("", name):
+            print(f"The hub now calls this side {name}.", file=sys.stderr, flush=True)
+        self.name, self.names, self.identity = name, tuple(others), name
+        return True
+
+    def _frame(self, line: str) -> None:
+        sender, tab, text = line.partition("\t")
+        if tab and text and sender in self.names and len(text) <= LIMIT:
+            self._put(Message(ROOM, sender, text, PEER))
+
+    def _put(self, item) -> None:
+        while not self.closed.is_set():
+            try:
+                self._inbox.put(item, timeout=0.5)
+                return
+            except queue.Full:
+                pass
+
+    def send(self, text: str) -> None:
+        frame = f"{self.name}\t{_checked(text)}"
+        if not self.connected.is_set() or not self._write(frame):
+            raise NotConnected("Not connected to the hub. The line was not sent.")
+
+
+class Link:
+    """One peer's connection to the hub, with its own queue and writer, so that a
+    slow peer holds up nobody else."""
+
+    def __init__(self, name: str, sock: socket.socket):
+        self.name, self.sock = name, sock
+        self.out = queue.Queue(BACKLOG)
+        self.dead = threading.Event()
+
+    def put(self, line: str) -> bool:
+        """False if the line cannot be taken."""
+        if self.dead.is_set():
+            return False
+        try:
+            self.out.put_nowait(line)
+            return True
+        except queue.Full:
+            return False
+
+    def write(self) -> None:
+        while not self.dead.is_set():
+            try:
+                line = self.out.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self.sock.sendall(line.encode("utf-8", "replace") + b"\n")
+            except OSError:
+                # As in two-agent form: no more on this connection, but what the
+                # peer already sent is still read.
+                self.dead.set()
+                try:
+                    self.sock.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+            self.out.task_done()
+
+    def close(self) -> None:
+        self.dead.set()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+class Hub:
+    """The listening side in group form. It passes each line to the other peers,
+    under the name that belongs to the sender's verified key."""
+
+    identity = HUB
+
+    def __init__(self, keys: Dict[str, str]):
+        self.binding = Binding(ROOM, None)
+        self.names = tuple(keys)
+        self.connected = threading.Event()
+        self.closed = threading.Event()
+        self.error: Optional[BridgeError] = None
+        self._by_key = {key: name for name, key in keys.items()}
+        self._inbox = queue.Queue(BACKLOG)
+        self._lock = threading.Lock()
+        self._links: Dict[str, Link] = {}
+        self._met, self._told = set(), set()
+        self._missing = frozenset()
+        _start(self._beat)
+
+    receive = Tailcat.receive
+    fail = Tailcat.fail
+    _put = Spoke._put
+
+    def send(self, text: str) -> None:
+        frame = f"{HUB}\t{_checked(text)}"
+        reached = self._pass_on(frame)
+        if not reached:
+            raise NotConnected("Not connected to any peer. The line was not sent.")
+        missing = frozenset(self.names) - reached
+        if missing != self._missing:
+            self._missing = missing
+            if missing:
+                print("Not connected, so not reached from here on: "
+                      f"{', '.join(sorted(missing))}.", file=sys.stderr, flush=True)
+            else:
+                print("Every peer is reached again.", file=sys.stderr, flush=True)
+
+    def _pass_on(self, frame: str, sender: Optional[str] = None) -> set:
+        """Give a frame to every peer but its sender. Returns who took it."""
+        reached, slow = set(), []
+        # Under the lock, so that all peers get the lines in one order.
+        with self._lock:
+            for link in self._links.values():
+                if link.name == sender:
+                    continue
+                if link.put(frame):
+                    reached.add(link.name)
+                elif not link.dead.is_set():
+                    slow.append(link)
+        for link in slow:
+            print(f"{link.name} does not keep up. Its connection is dropped.",
+                  file=sys.stderr, flush=True)
+            self._drop(link)
+        return reached
+
+    def attach(self, sock: socket.socket) -> None:
+        """Serve one connection made by the helper, until it dies."""
+        sock.settimeout(SILENCE)
+        lines = _lines(sock)
+        # Passed on by the helper from tailcat, so it cannot be claimed.
+        name = self._by_key.get(next(lines, ""))
+        if name is None or not self._greet(name, sock, lines):
+            sock.close()
+            return
+        link = Link(name, sock)
+        others = ",".join([HUB, *(n for n in self.names if n != name)])
+        link.put(f"\twelcome {VERSION} {name} {others}")
+        with self._lock:
+            old, self._links[name] = self._links.get(name), link
+            again = name in self._met
+            self._met.add(name)
+        if old is not None:
+            old.close()
+        if again:
+            self._put(Reset(name))
+        _start(link.write)
+        self.connected.set()
+        for line in lines:
+            _, tab, text = line.partition("\t")
+            if self.closed.is_set() or self._links.get(name) is not link:
+                break
+            if not tab or not text or len(text) > LIMIT or line.startswith("\t"):
+                continue
+            self._pass_on(f"{name}\t{text}", sender=name)
+            self._put(Message(ROOM, name, text, PEER))
+        self._drop(link)
+        sock.close()
+
+    def _greet(self, name: str, sock: socket.socket, lines: Iterator[str]) -> bool:
+        """Say nothing until the peer has shown that it speaks group form: one in
+        two-agent form would read this side's lines under an older role."""
+        wanted = HELLO.decode().splitlines()
+        timer = threading.Timer(SILENCE, _shut, [sock])    # heartbeats go on for ever
+        timer.daemon = True
+        timer.start()
+        line = ""
+        try:
+            for line in lines:
+                if not line:
+                    continue
+                if line != wanted[0]:
+                    break
+                wanted.pop(0)
+                if not wanted:
+                    return True
+        finally:
+            timer.cancel()
+        if line.startswith("\thello "):
+            self._tell(name, "uses another version of the group format. Run the same "
+                             "revision on every side.")
+            try:
+                sock.sendall(f"\tversion {VERSION}\n".encode())
+            except OSError:
+                pass
+        elif not self.closed.is_set():
+            self._tell(name, "connected, but not in group form. Start it with --hub.")
+        return False
+
+    def _tell(self, name: str, what: str) -> None:
+        if (name, what) not in self._told:
+            self._told.add((name, what))
+            print(f"{name} {what}", file=sys.stderr, flush=True)
+
+    def _drop(self, link: Link) -> None:
+        link.close()
+        with self._lock:
+            if self._links.get(link.name) is link:
+                del self._links[link.name]
+            if not self._links:
+                self.connected.clear()
+
+    def _beat(self) -> None:
+        while not self.closed.wait(BEAT):
+            with self._lock:
+                for link in self._links.values():
+                    link.put("")
+
+    def close(self) -> None:
+        if not self.closed.is_set():
+            with self._lock:
+                links = list(self._links.values())
+            end = time.monotonic() + DRAIN
+            while (any(link.out.unfinished_tasks and not link.dead.is_set()
+                       for link in links) and time.monotonic() < end):
+                time.sleep(0.02)
+            if links:
+                time.sleep(DRAIN)
+        self.closed.set()
+        with self._lock:
+            links = list(self._links.values())
+        for link in links:
+            link.close()
+
+
+def _shut(sock: socket.socket) -> None:
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+def _is_name(name: str) -> bool:
+    return bool(re.fullmatch(r"[a-z0-9-]{1,16}", name))
+
+
 def binary() -> str:
     found = shutil.which(os.environ.get("AGENT_BRIDGE_TAILCAT_BIN") or "tailcat")
     if not found:
@@ -190,7 +546,7 @@ def _cleanup_on_exit(cleanup) -> None:
         signal.signal(number, lambda num, frame: sys.exit(128 + num))
 
 
-def _await_peer(channel: Tailcat) -> Tailcat:
+def _await_peer(channel):
     """Return only once the peer is there, so the opening announcement lands."""
     print("Waiting for the peer. Ctrl+C cancels.", file=sys.stderr, flush=True)
     while not channel.connected.wait(0.5):
@@ -199,11 +555,45 @@ def _await_peer(channel: Tailcat) -> Tailcat:
     return channel
 
 
-def listen(peer_key: str) -> Tailcat:
-    """Serve one allowed client key."""
-    # Never empty and never a list: tailcat reads an empty --allow as "anyone".
+def _checked_key(peer_key: Optional[str]) -> str:
+    # Each on its own, and never empty: tailcat reads an empty --allow as "anyone".
     if not re.fullmatch(r"nodekey:[0-9a-f]{64}", peer_key or ""):
         raise BridgeError("Invalid peer key. Expected nodekey: and 64 hex digits.")
+    return peer_key
+
+
+def named_keys(values: List[str]) -> Dict[str, str]:
+    """The peers of a hub, from NAME=nodekey:... for each."""
+    keys: Dict[str, str] = {}
+    for value in values:
+        name, equals, key = value.strip().partition("=")
+        if not equals:
+            raise BridgeError("In a group every peer key needs a name: "
+                              "--peer-key NAME=nodekey:...")
+        if not _is_name(name) or name in (HUB, SENDER):
+            raise BridgeError("Invalid peer name. Use 1 to 16 of a-z, 0-9 and -, and "
+                              f"not {HUB} or {SENDER}.")
+        if name in keys or _checked_key(key) in keys.values():
+            raise BridgeError("Each peer name and each key may be given only once.")
+        keys[name] = key
+    if not 0 < len(keys) < MAX_AGENTS:
+        raise BridgeError(f"A group has at most {MAX_AGENTS} agents, this one included.")
+    return keys
+
+
+def listen(peer_key: str) -> Tailcat:
+    """Serve one allowed client key."""
+    return _serve(_checked_key(peer_key), lambda path: [path], Tailcat)
+
+
+def listen_hub(keys: Dict[str, str]) -> Hub:
+    """Serve several client keys, and learn from tailcat which one is which."""
+    return _serve(",".join(keys.values()),
+                  lambda path: ["exec", "--", sys.executable, "-I", "-c", HELPER, path],
+                  lambda: Hub(keys))
+
+
+def _serve(allow: str, target, make):
     program, name = binary(), key_name()
     private = tempfile.mkdtemp(prefix="bridge-")        # mode 0700
     path = os.path.join(private, "s")
@@ -217,7 +607,7 @@ def listen(peer_key: str) -> Tailcat:
     log = tempfile.TemporaryFile(dir=private)
     try:
         process = subprocess.Popen(
-            [program, "serve", f"--key={name}", f"--allow={peer_key}", path],
+            [program, "serve", f"--key={name}", f"--allow={allow}", *target(path)],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
             env=_environment())
     except OSError:
@@ -225,7 +615,7 @@ def listen(peer_key: str) -> Tailcat:
         server.close()
         shutil.rmtree(private, ignore_errors=True)
         raise BridgeError("Cannot run tailcat. Check the binary.") from None
-    channel = Tailcat()
+    channel = make()
 
     def cleanup():
         channel.close()
@@ -256,12 +646,12 @@ def listen(peer_key: str) -> Tailcat:
     return _await_peer(channel)
 
 
-def connect(address: str) -> Tailcat:
+def connect(address: str, hub: bool = False) -> Tailcat:
     """Dial the listener, and dial again whenever the connection dies."""
     if not re.fullmatch(r"tc[A-Za-z0-9_-]{20,}", address or ""):
         raise BridgeError("Invalid tailcat address. It starts with 'tc'.")
     program, name = binary(), key_name()
-    channel = Tailcat()
+    channel = Spoke() if hub else Tailcat()
     running = []
 
     def cleanup():
@@ -291,6 +681,8 @@ def connect(address: str) -> Tailcat:
                 heard = channel.attach(ours)
                 reached = reached or heard
                 status = _finish(process)
+                if channel.error:
+                    return
                 # It quit by itself, at once, before ever reaching the peer: a
                 # missing key or a bad address, which retrying will not fix.
                 if (not reached and status > 0

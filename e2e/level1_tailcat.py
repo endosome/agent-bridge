@@ -1,4 +1,5 @@
 """Level 1, tailcat: two real processes on this machine, a stand-in binary."""
+import hashlib
 import os
 import shutil
 import signal
@@ -9,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness                                              # noqa: E402
-from scenarios import Shared                                # noqa: E402
+from scenarios import Shared, Three                                # noqa: E402
 
 KEY = "nodekey:" + "ab" * 32
 ADDRESS = "tc" + "A" * 40
@@ -170,5 +171,128 @@ class Only(Tailcat):
         self.signal_the_group(signal.SIGHUP)
 
 
+def key_of(name):
+    return "nodekey:" + hashlib.sha256(name.encode()).hexdigest()
+
+
+class Group(Three, Tailcat):
+    """Side "a" is the hub."""
+
+    def shown(self, which):
+        return "hub" if which == "a" else which
+
+    def member(self, which, role, master=None, key=None):
+        args = ["--channel", "tailcat"]
+        if which == "a":
+            args += ["--listen"]
+            for name in "bc":
+                args += ["--peer-key", f"{name}={key_of('key-' + name)}"]
+        else:
+            args += ["--connect", "--hub"]
+        if role:
+            args += ["--role", role]
+        if master:
+            args += ["--master", self.shown(master)]
+        return self.spawn(args, {**self.env,
+                                 "AGENT_BRIDGE_TAILCAT_KEY": key or f"key-{which}"})
+
+    def test_the_rules_and_the_own_name_are_printed(self):
+        sides = self.team()
+        for side, name in zip(sides, ("hub", "b", "c")):
+            side.expect("Start each line with who it is for", "err")
+            side.expect(f"You are {name}.", "err")
+
+    def test_any_side_may_start_first(self):
+        c = self.member("c", "worker", "a")
+        b = self.member("b", "worker", "a")
+        time.sleep(3)
+        a = self.member("a", "master")
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+
+    def test_the_hub_restarts_and_everyone_learns_the_roles_again(self):
+        a, b, c = self.team()
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+        self.assertEqual(a.quit(), 0)
+        b.write("nobody hears this")
+        b.expect("was not sent", "err")
+        a = self.member("a", "master")
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "b", b, "(suggestion) ")
+        b.expect("Lines may have been missed", "err")
+
+    def test_a_master_that_is_not_the_hub_is_learned_through_it(self):
+        a, b = self.member("a", "worker", "b"), self.member("b", "master")
+        c = self.member("c", "worker", "b")
+        self.hears(c, "b", b, "(DIRECTIVE) ")
+        self.hears(a, "b", b, "(DIRECTIVE) ")
+        self.hears(c, "a", a, "(suggestion) ")
+        self.assertEqual(a.quit(), 0)
+        a = self.member("a", "worker", "b")
+        self.hears(c, "b", b, "(DIRECTIVE) ")
+        self.hears(a, "b", b, "(DIRECTIVE) ")
+
+    def test_an_unlisted_key_gets_nothing(self):
+        a, b = self.member("a", "master"), self.member("b", "worker", "a")
+        intruder = self.member("c", "worker", "a", key="stranger")
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        time.sleep(2)
+        self.assertEqual(intruder.out, "")
+        self.assertNotIn("Paired", intruder.err)
+
+    def test_a_missing_peer_is_named(self):
+        a, b = self.member("a", "master"), self.member("b", "worker", "a")
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        a.expect("not reached from here on: c", "err")
+        c = self.member("c", "worker", "a")
+        self.hears(c, "a", a, "(DIRECTIVE) ")
+        a.expect("Every peer is reached again", "err")
+
+    def test_an_unknown_master_is_refused(self):
+        self.member("a", "master")
+        env = {**self.env, "AGENT_BRIDGE_TAILCAT_KEY": "key-b"}
+        b = self.spawn(["--channel", "tailcat", "--connect", "--hub", "--role",
+                        "worker", "--master", "nobody"], env)
+        self.assertEqual(b.wait(), 1)
+        b.expect("There is: hub, c.", "err")
+
+    def test_emoji_at_the_limit_and_the_last_word(self):
+        a, b, c = self.team()
+        self.hears(b, "a", a, "(DIRECTIVE) ")
+        self.hears(c, "b", b, "(suggestion) ")
+        longest = "\U0001F600" * 4096
+        b.write(longest)
+        c.expect(f"[b] (suggestion) {longest}\n")
+        a.write("the last word\n/quit")
+        self.assertEqual(a.wait(), 0)
+        for side in (b, c):
+            side.expect("[hub] (DIRECTIVE) the last word\n")
+
+    def test_growing_an_old_connector_never_reads_the_hub(self):
+        a, b = self.side("a", "master"), self.side("b", "worker")
+        self.probe(a, b, "(DIRECTIVE) ")
+        shown = b.out
+        self.assertEqual(a.quit(), 0)
+        self.env["AGENT_BRIDGE_TAILCAT_KEY"] = "key-b"
+        a = self.member("a", "worker", "c")
+        c = self.member("c", "master")
+        self.hears(a, "c", c, "(DIRECTIVE) ")
+        a.write("from the hub")
+        time.sleep(4)
+        self.assertEqual(b.out, shown)
+
+    def test_growing_an_old_listener_shows_no_directive(self):
+        a, b = self.side("a", "worker"), self.side("b", "master")
+        self.probe(b, a, "(DIRECTIVE) ")
+        before = a.out.count("(DIRECTIVE)")
+        self.assertEqual(b.quit(), 0)
+        b = self.member("b", "worker")
+        self.assertEqual(b.wait(), 1)
+        b.expect("The listener is not a hub", "err")
+        self.assertEqual(a.out.count("(DIRECTIVE)"), before, a.dump())
+
+
 if __name__ == "__main__":
-    sys.exit(harness.run(Both, Only, workers=12))
+    sys.exit(harness.run(Both, Only, Group, workers=12))

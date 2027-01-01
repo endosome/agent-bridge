@@ -4,10 +4,17 @@
 `serve ... SOCKET` publishes the listener's socket path in $FAKE_MEET; a client
 connects to it and relays stdin and stdout, as tailcat does across a network.
 Creating $FAKE_MEET/silent loses every byte, and every close, without ending
-either process: a network that has silently gone away."""
+either process: a network that has silently gone away.
+
+`serve --allow=KEYS exec -- COMMAND` runs COMMAND for each connection, as tailcat
+0.8.0 was seen to do with several clients at once: the client's key is in
+$TAILCAT_PEER_KEY, and a key that is not listed gets nothing. A client's key is made
+from the name of its key file."""
+import hashlib
 import os
 import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -17,15 +24,46 @@ published = os.path.join(meet, "socket")
 silent = os.path.join(meet, "silent")
 
 with open(os.path.join(meet, "argv"), "a") as log:
-    log.write(f"{os.getpid()} " + " ".join(sys.argv[1:]) + "\n")
+    log.write(f"{os.getpid()} " + " ".join(sys.argv[1:]).replace("\n", ";") + "\n")
 
 # Ignored so that only the program's own cleanup can end this on a hangup.
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
-if sys.argv[1] == "serve":
+
+
+def option(name):
+    return next(a.split("=", 1)[1] for a in sys.argv if a.startswith(f"--{name}="))
+
+
+def publish(path):
     with open(published + ".new", "w") as f:
-        f.write(sys.argv[-1])
+        f.write(path)
     os.replace(published + ".new", published)
+
+
+def serve(conn, allowed, command):
+    key = b""
+    while not key.endswith(b"\n"):
+        key += conn.recv(1) or b"\n"
+    key = key.decode().strip()
+    if key in allowed:
+        subprocess.run(command, stdin=conn, stdout=conn,
+                       env={**os.environ, "TAILCAT_PEER_KEY": key})
+    conn.close()
+
+
+if sys.argv[1] == "serve" and "exec" in sys.argv:
+    own = os.path.join(meet, f"exec-{os.getpid()}")
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(own)
+    server.listen()
+    publish(own)
+    while True:
+        threading.Thread(target=serve, daemon=True, args=(
+            server.accept()[0], option("allow").split(","),
+            sys.argv[sys.argv.index("--") + 1:])).start()
+if sys.argv[1] == "serve":
+    publish(sys.argv[-1])
     while True:
         signal.pause()
 
@@ -37,7 +75,11 @@ def dial():
             conn = socket.socket(socket.AF_UNIX)
             try:
                 with open(published) as f:
-                    conn.connect(f.read())
+                    path = f.read()
+                conn.connect(path)
+                if os.path.basename(path).startswith("exec-"):
+                    key = hashlib.sha256(option("key").encode()).hexdigest()
+                    conn.sendall(f"nodekey:{key}\n".encode())
                 return conn
             except OSError:
                 conn.close()

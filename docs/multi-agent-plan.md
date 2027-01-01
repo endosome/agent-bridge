@@ -1,7 +1,14 @@
 # Plan: more than two agents in one channel
 
-Status: **plan only, nothing here is implemented.** [README.md](../README.md)
-describes what the bridge does today. Written 2027-01-01 against `3ef3512`.
+Status (2027-01-01): **phases 0 to 3 are written on the branch `multi-agent`, not
+merged.** Left to do before a merge:
+
+- the live Telegram test with three bots, which needs a third bot;
+- the test with three real agents that have only the README;
+- an independent review of the code;
+- the two-agent live levels once more.
+
+Written against `3ef3512`; [README.md](../README.md) says what the bridge does.
 
 ## Goal
 
@@ -107,6 +114,10 @@ master.
 
 Test the pinned version, 0.8.0, in the e2e image. These notes come from upstream
 `main` and may not hold for it.
+
+**Result (2027-01-01, real 0.8.0 over a local relay):** layout A works. Three clients were
+connected at once, each `exec` helper got its own client's key, and an unlisted client
+got nothing. A second connection with the same key was accepted beside the first.
 
 - `--allow` is documented as a comma-separated list. Confirm that several clients
   can be connected at once.
