@@ -51,7 +51,7 @@ impl Chance {
 #[test]
 fn lines_phrases_and_frames() {
     let mut books = Books::default();
-    books.load("ops", "from code\nup\t{p} is up {n} at {c}: {t}\n").unwrap();
+    books.load("farm", "from code\nup\t{p} is up {n} at {c}: {t}\n").unwrap();
     books.coin(Name::new("bob").unwrap(), "gg", "good {n}").unwrap();
     let templates: Vec<Vec<u8>> = [
         &b"bob !lint run ruff on src"[..],
@@ -68,7 +68,7 @@ fn lines_phrases_and_frames() {
     .collect();
     let mut chance = Chance(0x2027);
     let mut tags = Tags::default();
-    let speak = books.named("ops").unwrap();
+    let speak = books.named("farm").unwrap();
     for _ in 0..200_000 {
         let bytes = chance.damaged(&templates);
         let _ = Head::decode(&bytes);

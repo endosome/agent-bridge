@@ -402,15 +402,15 @@ class Commands(Alien):
         self.cmd("dan", "board", "nothing", code=2)
 
     def test_phrases_dialects_slang_and_shorthand(self):
-        dialect = self.tmp / "ops.tsv"
-        dialect.write_text("# machines\nfrom code\nup\t{p} is up\n")
+        dialect = self.tmp / "farm.tsv"
+        dialect.write_text("# machines\nfrom code\nso\t{p} is so\n")
         hub, bob, carol = self.team("--dialect", str(dialect),
                                     "--slang-file", str(self.tmp / "slang.tsv"))
-        eve = self.join("eve", "worker", "hub", ("--speak", "ops", "--read", "short"))
-        bob.expect("ops\n  :up  {p} is up", "err")
+        eve = self.join("eve", "worker", "hub", ("--speak", "farm", "--read", "short"))
+        bob.expect("farm\n  :so  {p} is so", "err")
         self.drain("hub", "eve")
-        self.cmd("eve", "send", "hub +deploy :up db1 :lc")
-        self.assertIn("+deploy db1 is up; lint is clean\n", self.recv("hub"))
+        self.cmd("eve", "send", "hub +deploy :so db1 :lc")
+        self.assertIn("+deploy db1 is so; lint is clean\n", self.recv("hub"))
         self.cmd("bob", "send", "eve +t :tp 41 :ci ab12cd")
         self.assertIn("(suggestion) +t :tp 41 :ci ab12cd\n", self.recv("eve"))
         # Slang: one meaning for a code, said who coined it, once.
@@ -432,6 +432,16 @@ class Commands(Alien):
         self.cmd("bob", "send", "carol ?look :tr :t1")
         self.assertIn("?look the tests in tests/test_tailcat.py pass\n", self.recv("carol"))
         self.assertIn("Unknown code", self.cmd("carol", "send", "bob ?x :t1", code=1).stderr)
+
+    def test_one_speaks_of_machines_and_the_other_of_code(self):
+        self.join("hub", "master")
+        self.join("bob", "worker", "hub", ("--speak", "ops"))
+        self.drain("hub", "bob")
+        self.cmd("bob", "send", "hub +out :du web1 :cp ab12cd")
+        self.assertIn("+out web1 is deployed, but I have not checked that it works; "
+                      "committed and pushed as ab12cd\n", self.recv("hub"))
+        # A code of a book that this side does not speak is refused, not guessed.
+        self.assertIn("Unknown code", self.cmd("hub", "send", "bob ?x :du web1", code=1).stderr)
 
     # ---- cargo ---------------------------------------------------------------
 
@@ -650,6 +660,83 @@ class Commands(Alien):
         self.assertEqual(bob("quit")[1], True)          # not offered as a tool
         self.assertEqual(bob("recv", timeout=1), ("(side) nothing new.", False))
         self.assertIn("my lines", hub("lat")[0])
+
+    def raw_server(self, name, *options):
+        process = subprocess.Popen([str(BINARY), "serve", "--as", name, *options], env=self.env,
+                                   text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(process.stdin.close)
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+
+        def say(method, number=None, **params):
+            message = {"jsonrpc": "2.0", "method": method, "params": params}
+            if number is not None:
+                message["id"] = number
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+
+        def recv(number, timeout=20):
+            say("tools/call", number, name="recv", arguments={"timeout": timeout})
+
+        def heard():
+            answer = json.loads(process.stdout.readline())
+            return answer["id"], answer["result"]["content"][0]["text"]
+
+        return process, say, recv, heard
+
+    def test_a_cancelled_call_loses_no_line(self):
+        self.team()
+        self.drain("bob")
+        for number, options in ((1, ()), (11, ("--spin",))):
+            _, say, recv, heard = self.raw_server("bob", *options)
+            recv(number)
+            until(lambda: "bob listening" in self.cmd("hub", "who").stdout, what="bob waits")
+            say("notifications/cancelled", requestId=number)
+            until(lambda: "bob busy" in self.cmd("hub", "who").stdout, what="bob waits no more")
+            self.cmd("hub", "send", f"bob ?x{number} still there")
+            recv(number + 1)
+            # No answer to the cancelled call comes first.
+            self.assertEqual(heard(), (number + 1, f"[hub] (DIRECTIVE) ?x{number} still there"))
+
+    def test_a_line_that_meets_its_cancellation_is_not_lost(self):
+        self.team()
+        self.drain("bob")
+        _, say, recv, heard = self.raw_server("bob")
+        got = []
+        for number in range(1, 41):
+            recv(number)
+            time.sleep(0.01)
+            line = self.background("hub", "send", f"bob ?x{number} now")
+            time.sleep((number % 10) / 1000)
+            say("notifications/cancelled", requestId=number)
+            self.assertEqual(line.wait(10), 0)
+        recv(99, timeout=2)
+        number = None
+        while number != 99:
+            number, text = heard()
+            got += text.split("\n")
+        recv(100, timeout=1)
+        got += heard()[1].split("\n")
+        for number in range(1, 41):
+            self.assertEqual(sum(f"?x{number} now" in line for line in got), 1, (number, got))
+
+    def test_a_call_cancelled_before_it_began_and_a_client_that_goes(self):
+        self.team()
+        self.drain("bob")
+        process, say, recv, heard = self.raw_server("bob")
+        recv(1)
+        recv(2)
+        say("ping", 3)
+        say("notifications/cancelled", requestId=2)
+        say("notifications/cancelled", requestId=1)
+        self.assertEqual(json.loads(process.stdout.readline())["id"], 3)
+        recv(4)
+        until(lambda: "bob listening" in self.cmd("hub", "who").stdout, what="bob waits")
+        process.stdout.close()
+        self.assertEqual(process.wait(10), 0)
+        self.cmd("hub", "send", "bob ?y still there")
+        self.assertIn("?y still there", self.recv("bob"))
 
     def test_sides_that_never_sleep(self):
         hub = self.join("hub", "master", extra=("--spin",))

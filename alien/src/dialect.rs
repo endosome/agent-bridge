@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 pub const PLAIN: u8 = 0;
 pub const CODE: u8 = 1;
+const OPS: u8 = 2;
 pub const SLANG: u8 = 0xfe;
 pub const MAX_PHRASES: usize = 256;
 pub const MAX_SENTENCE: usize = 200; // characters
@@ -154,6 +155,32 @@ const CODE_BOOK: &[(&str, &str)] = &[
     ("uc", "I have not checked this"),
 ];
 
+/// The built-in book for machines and services. Who speaks it has the codes of
+/// `code` too. A claim has a second phrase for when it was not checked: a phrase is
+/// quickly written, and read as fact.
+const OPS_BOOK: &[(&str, &str)] = &[
+    ("dy", "{p} is deployed, and I checked that it works"),
+    ("du", "{p} is deployed, but I have not checked that it works"),
+    ("dn", "{p} is not deployed"),
+    ("up", "{p} is up: I checked it just now"),
+    ("dw", "{p} is down"),
+    ("rs", "I restarted {p}, and it is up again"),
+    ("rq", "{p} needs a restart; I have not done it"),
+    ("rb", "I rolled {p} back to {t}"),
+    ("cr", "{p} runs with its new configuration"),
+    ("cu", "the configuration of {p} is changed but not loaded yet"),
+    ("bk", "there is a backup of {p}, and restoring it was tested"),
+    ("bu", "there is a backup of {p}, but restoring it was not tested"),
+    ("nb", "there is no backup of {p}"),
+    ("dk", "the disk of {p} is {n} percent full"),
+    ("ms", "{p} answers in {n} ms"),
+    ("hs", "{p} answers with HTTP status {n}"),
+    ("lg", "the log of {p} says: {t}"),
+    ("mt", "I am working on {p}: please leave it alone until I say so"),
+    ("ap", "I need my own user's approval before I do this"),
+    ("nx", "I changed nothing"),
+];
+
 #[derive(Clone, Debug)]
 pub struct Books {
     list: Vec<Book>,
@@ -162,11 +189,16 @@ pub struct Books {
 
 impl Default for Books {
     fn default() -> Books {
-        let mut code = Book::new(CODE, "code", None);
-        for (number, (name, sentence)) in CODE_BOOK.iter().enumerate() {
-            code.set(number as u8, Phrase::new(name, sentence).expect("the built-in book"));
-        }
-        Books { list: vec![Book::new(PLAIN, "plain", None), code], slang: Book::new(SLANG, "slang", None) }
+        let built_in = |id, name, parent, phrases: &[(&str, &str)]| {
+            let mut book = Book::new(id, name, parent);
+            for (number, (code, sentence)) in phrases.iter().enumerate() {
+                book.set(number as u8, Phrase::new(code, sentence).expect("a built-in book"));
+            }
+            book
+        };
+        let code = built_in(CODE, "code", None, CODE_BOOK);
+        let ops = built_in(OPS, "ops", Some(CODE), OPS_BOOK);
+        Books { list: vec![Book::new(PLAIN, "plain", None), code, ops], slang: Book::new(SLANG, "slang", None) }
     }
 }
 
@@ -572,9 +604,9 @@ mod tests {
     #[test]
     fn families_and_slang() {
         let mut books = Books::default();
-        books.load("ops", "from code\n# machines\nup\t{p} is up\n").unwrap();
-        let ops = books.named("ops").unwrap();
-        let wire = books.encode(":up db1 :lc", ops, &HashMap::new()).unwrap();
+        books.load("farm", "from code\n# machines\nup\t{p} is up\n").unwrap();
+        let farm = books.named("farm").unwrap();
+        let wire = books.encode(":up db1 :lc", farm, &HashMap::new()).unwrap();
         assert_eq!(long(&books, &wire), "db1 is up; lint is clean");
         assert!(books.encode(":up db1", CODE, &HashMap::new()).is_err());
         let bob = Name::new("bob").unwrap();
@@ -617,5 +649,18 @@ mod tests {
                 assert!(out.text.chars().count() <= 100);
             }
         }
+    }
+
+    #[test]
+    fn no_code_means_two_things_in_the_built_in_books() {
+        let mut seen = std::collections::HashSet::new();
+        for (code, _) in CODE_BOOK.iter().chain(OPS_BOOK) {
+            assert!(seen.insert(code), ":{code} is in both");
+        }
+        let books = Books::default();
+        let ops = books.named("ops").unwrap();
+        let wire = books.encode(":up db1 :ci ab12cd", ops, &HashMap::new()).unwrap();
+        let read = books.expand(&wire, Read::Long, 4096).unwrap().text;
+        assert_eq!(read, "db1 is up: I checked it just now; committed as ab12cd, not pushed");
     }
 }

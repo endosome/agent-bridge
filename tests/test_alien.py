@@ -206,13 +206,14 @@ class CommandLineTests(unittest.TestCase):
     def test_the_readme_gives_each_phrase_as_the_program_writes_it(self):
         root = pathlib.Path(__file__).resolve().parent.parent
         code = (root / "alien" / "src" / "dialect.rs").read_text()
-        book = code[code.index("const CODE_BOOK"):]
-        book = book[:book.index("\n];")]
-        phrases = re.findall(r'\("(\w+)", "(.*)"\),', book)
-        self.assertGreater(len(phrases), 20)
         readme = (root / "README.md").read_text()
-        for word, sentence in phrases:
-            self.assertIn(f"| `:{word}` | {sentence} |", readme)
+        for name in ("CODE_BOOK", "OPS_BOOK"):
+            book = code[code.index(f"const {name}"):]
+            book = book[:book.index("\n];")]
+            phrases = re.findall(r'\("(\w+)", "(.*)"\),', book)
+            self.assertGreaterEqual(len(phrases), 20)
+            for word, sentence in phrases:
+                self.assertIn(f"| `:{word}` | {sentence} |", readme)
 
     def test_the_other_channels_do_not_get_the_alien_options(self):
         # argparse takes any unambiguous start of an option, so a new option
