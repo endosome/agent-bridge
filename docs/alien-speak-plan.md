@@ -1,6 +1,7 @@
 # Plan: "alien speak", the fastest channel agents can use
 
-Written against `bfdd361`. Nothing is built yet. Kept in `docs/alien-speak-plan.md`.
+Written against `bfdd361`. Built on the branch `alien-speak`; what differs from this
+plan, what was measured and what is left is in [Status](#status) at the end.
 An independent review of the draft found 14 faults; their fixes are worked in below.
 
 Every part has a number it must reach and a test that can remove it.
@@ -338,3 +339,115 @@ Each ends with a test. What misses its number is changed or removed.
 11. **macOS.** Recommended: later. It has no `futex` and no `memfd`, so the ring needs
     a second design there.
 12. **People.** Recommended: none on this channel. Use Telegram when people read along.
+
+## Status
+
+Written 2027-01-02, on the branch `alien-speak`. The decisions above were taken as
+recommended; each can still be changed. Nothing is merged, tagged or published.
+
+### By phase
+
+| Phase | State |
+| --- | --- |
+| 0 Measure | In part. Measured on this machine, below. The wire time of real tailcat was not measured; the e2e tailcat image holds it, and `alien-measure/tailcat_wire.py` is written but never ran. |
+| 1 Language on paper | Done, but after the core instead of before it. See below: the signs stay. |
+| 2 Core | Done. `kill -9` is tried at a few moments, not at every step. Fuzzing is random and damaged input, not coverage-guided. |
+| 3 Rules | Done, except the published program: the release workflow is written and has never run, and `SHA256` in `agent_bridge/alien.py` is empty. |
+| 4 Language and hands | Done. |
+| 5 Between machines | Gear 2 works over loopback with loss, and between two containers over a virtual network. Not tried between two machines. No outside review by a person. |
+| 6 to 8 Cargo, dialects, living parts | Done. The trials exercised cargo, `ask`, claims, a pin read by a late joiner, and a coined phrase; not `def` or a dialect file. |
+| 9 Gear 3, A and B lines | Not built. Its condition is a measurement on your own LAN, which this machine cannot make, and decision 6 leaves it to you. "Not under WSL" does not hold for this kernel: in a container with `NET_ADMIN` and `BPF`, an `AF_XDP` socket bound to the veth in copy mode and a redirect program loaded and attached. So it can be built and tested here, though a veth can show no gain. |
+
+**Library (phase 5):** `boringtun` 0.7.1. A web search found no published audit of it.
+One was published for GotaTun, Mullvad's fork, which is not this library.
+
+### What differs from this plan
+
+- A side sleeps on an `eventfd` with `epoll`, not on a futex, so it is one thread with
+  no locks. The hub has one doorbell for each side.
+- The header is 36 bytes: it adds `stamped`, the hub's clock, for the flight recorder.
+  There is one more frame type, a verdict for what the hub refuses.
+- Each side keeps the board itself; `who`, `board` and `lat` are answered by the side,
+  not read from a shared page.
+- "No memory allocation while running" is not met or checked: a side allocates for
+  each line, and the hub's path was not measured.
+- `--spin`, on a side or on `serve`, never sleeps and takes a core (decision 5 names
+  the choice). The default stays 200 µs.
+- Exit status 4: not known whether a line was sent.
+- The hub reads typed input only once another agent is there, as tailcat does.
+- The tool server's `recv` and `ask` wait 45 s if no time is given.
+- The `code` phrasebook's contents were chosen while building it. No second dialect.
+- Added to the decisions' risks: on one machine any process of the same user can take
+  a name over.
+
+### Targets
+
+Measured on one machine under WSL2 at a load of 1 to 3 on 10 CPUs. Here one sleeping
+wake-up alone takes 26 to 32 µs. Busier, the same measurements were 2 to 10 times worse.
+
+| Target | Default | With `--spin` |
+| --- | --- | --- |
+| Sleeping reader through the sequencer, under 50 µs | 70 to 78 µs, missed | 29 to 35 µs (hub spinning), met |
+| Burst, reader spinning, under 1 µs a line | 0.3 µs in bursts of 64, 0.9 µs one at a time, met | the same |
+| Tool server, `send` to `recv`, under 200 µs | 520 µs, missed | not established, see below |
+| Cargo of 1 MB, under 10 ms | 4 to 5 ms, met | not measured |
+| Gear 2 adds under 50 µs (virtual network, not a LAN) | about 170 µs to a round trip, missed | not shown |
+
+Gear 2 is a line's round trip beside a bare UDP echo in the same containers. At a load
+of 1: 279 against 110 µs by default. Spinning read 172 µs once, beside an echo of 161 µs
+taken while the spinning sides still ran. Taken in turn, at loads of 3 to 14, the echo
+read 149 to 404 µs and spinning 475 to 557 µs: too noisy to show anything.
+
+What was changed for the numbers: `--spin`; a waiting agent is answered before the
+line is printed; `alien bench` sends a real burst (before, it sent one line at a time).
+
+**The tool server is not settled.** The 520 µs and a spinning 282 µs were taken with a
+Python client, whose own cost is a large part of them. A compiled client
+(`alien-measure/tool.py`) was run only on a loaded machine. Its medians: by default
+566 to 1157 µs; with `--spin` and a sleeping client 221, 262 and 511 µs; with a
+spinning client 162, 187 and 227 µs (loads 10 to 20). At a load of 25 spinning took
+18 to 28 ms, against 1 to 2 ms sleeping. Measure it on a quiet machine before deciding
+whether it misses. The program's own stages add to about 17 µs; the rest is crossing
+between processes.
+
+### Trials
+
+Three agents with only the documents, the task of the last trial plus a 70-line log
+that the master had to get byte for byte. One run each, all with the right answer.
+Characters are those of tool calls and of their results, manuals left out.
+
+| Run | Lines sent | Lines refused | Tool calls | Written | Read back |
+| --- | --- | --- | --- | --- | --- |
+| tailcat, no checker | 18 | | 37 | 10,411 | 36,976 |
+| phase 1: checker over tailcat, signs | 14 | 0 | 42 | 6,880 | 22,831 |
+| phase 1: checker over tailcat, words | 15 | 0 | 43 | 7,095 | 34,240 |
+| alien, first | 9 | | 39 | 10,144 | 25,097 |
+| alien, after fixes | 8 | | 31 | 7,866 | 16,934 |
+
+**Phase 1.** The checker was a script outside the repository that checks a line and
+types it into the tailcat channel, with a blocking `recv`. Signs and words did equally
+well: no line refused in either, and much the same lines and writing. So decision 2
+stands. With the language they sent fewer lines, 14 and 15 against 18. Characters and
+tool calls are not comparable: the checker arms were handed commands to start, send
+and receive. Both arms also saw a leftover line from a dry run, and the bridge printed
+its own group rules, which word the verbs differently.
+
+**Work clock.** The second alien run beat tailcat on characters and on turns; the
+first, which lost time to a fault it found (the command a side printed did not work),
+beat it on characters only. One run of each is a hint, not a result.
+
+A further run, on another task (two jobs offered to two workers, a fact for a late
+joiner, a phrase to make up), on the alien channel only: no job was done twice, the
+late joiner read the pin, and the coined phrase expanded at the reader. It found README
+faults, among them a phrase list that did not match the program; they are fixed. One
+code was refused (`:lc:`). The report "tests passed" came from a script that only
+printed it, and the phrase carried it on as fact until the master asked: no phrase
+checks anything.
+
+### Review
+
+A separate agent reviewed the code and found 14 faults, among them a held line shown
+as `(DIRECTIVE)` from the wrong sender, and a name takeover that ended both sides. All
+the tests had passed before it. Thirteen are fixed; the fourteenth is only softened:
+the tool server does not handle a cancelled call. This was not the review by somebody
+else, nor an audit.

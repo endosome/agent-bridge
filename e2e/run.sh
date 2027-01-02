@@ -46,6 +46,11 @@ case $mode in
             [ -z "${CI:-}" ] || status=1
             matched=yes
         fi
+        echo "== alien (the native program)"
+        if command -v cargo >/dev/null 2>&1; then
+            cargo build --release --locked --manifest-path alien/Cargo.toml
+        fi
+        level python3 -I -B e2e/level1_alien.py "$@"
         [ -n "$matched" ] || { echo "No scenario matches: $*" >&2; status=1; }
         ;;
     tailcat-live)

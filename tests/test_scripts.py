@@ -13,7 +13,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = sorted(ROOT.glob("*.sh"))
-MODULES = ["__init__.py", "api.py", "cli.py", "core.py", "tailcat.py",
+MODULES = ["__init__.py", "alien.py", "api.py", "cli.py", "core.py", "tailcat.py",
            "telegram.py"]
 
 needs = unittest.skipUnless(

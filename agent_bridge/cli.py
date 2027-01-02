@@ -8,7 +8,7 @@ import time
 import warnings
 from getpass import GetPassWarning
 
-from . import tailcat, telegram
+from . import alien, tailcat, telegram
 from .core import (GROUP_RULES, ROLES, SENDS_PER_MINUTE, WORKER, Channel,
                    BridgeError, Gate, RateLimit, RoleSender, Session, incoming,
                    is_protocol_like, safe)
@@ -22,6 +22,13 @@ DIRECT = {"telegram": telegram.connect}
 TOKEN = "AGENT_BRIDGE_TOKEN"
 # The tailcat address holds a shared secret, so it is environment only too.
 ADDRESS = "AGENT_BRIDGE_TAILCAT_ADDR"
+ALIEN_SENDS_PER_MINUTE = 120     # a machine's own ring, and no provider
+# Options of the alien channel only: (flag, takes a value).
+ALIEN_OPTIONS = (("--name", True), ("--overhear", False), ("--read", True),
+                 ("--speak", True), ("--dialect", True), ("--cargo-out", True),
+                 ("--cargo-in", True), ("--room-name", True), ("--udp", True),
+                 ("--hub-key", True), ("--slang-file", True), ("--pin-core", True),
+                 ("--no-stdin", False), ("--spin", False))
 PRINT_GRACE = 5      # seconds an exit waits for a line still being written
 ROLE_GRACE = 5       # seconds the listener waits for the opening announcement
 GATE_WAIT = 60       # seconds a typed line waits for the role to be announced
@@ -234,18 +241,102 @@ def _tolerate_bad_text() -> None:
             pass
 
 
+def _offers_alien(argv) -> bool:
+    """Whether to declare the alien channel's options: for that channel, and in the
+    help. Declared for the others, they would make short forms of their options
+    ambiguous, such as --s for --send-limit."""
+    channel = None
+    for word, after in zip(argv, [*argv[1:], None]):
+        flag, equals, value = word.partition("=")
+        if len(flag) > 3 and "--channel".startswith(flag):
+            channel = value if equals else after
+        elif word == "-h" or (len(flag) > 3 and "--help".startswith(flag)):
+            return True
+    return channel == "alien"
+
+
+def _alien_options(parser) -> None:
+    group = parser.add_argument_group(
+        "alien channel", "a native channel for agents only; see the README")
+    helps = {
+        "--name": "this agent's name, with --connect on the hub's machine",
+        "--overhear": "show lines addressed to others too",
+        "--read": "phrases as sentences (long, the default) or as codes (short)",
+        "--speak": "the dialect this side writes; code if not given",
+        "--dialect": "hub: a phrasebook file of code<TAB>sentence lines; repeatable",
+        "--cargo-out": "directory for files that may leave",
+        "--cargo-in": "directory for files that arrive",
+        "--room-name": "which hub on this machine; default if not given",
+        "--udp": "hub: ADDRESS:PORT to listen on for other machines; connect: HOST:PORT",
+        "--hub-key": "connect from another machine: the hub's alien: public key",
+        "--slang-file": "hub: where coined phrases are saved",
+        "--pin-core": "keep the main thread on this core",
+        "--no-stdin": "use the alien commands only; end with alien quit",
+        "--spin": "never sleep: a processor core for the shortest wait",
+    }
+    for flag, value in ALIEN_OPTIONS:
+        if flag == "--dialect":
+            group.add_argument(flag, action="append", help=helps[flag])
+        elif value:
+            group.add_argument(flag, help=helps[flag])
+        else:
+            group.add_argument(flag, action="store_true", default=None, help=helps[flag])
+
+
+def _alien(parser, args) -> int:
+    """Check the arguments, then become the native program."""
+    if not (args.listen or args.connect):
+        parser.error("--channel alien needs --listen (the hub) or --connect.")
+    for name in ("hub", "group", "peer_id", "peer_name", "peer", "room", "room_id"):
+        if getattr(args, name) not in (None, False):
+            flag = {"peer_name": "--peer", "peer": "a peer name",
+                    "room": "a room name"}.get(name, "--" + name.replace("_", "-"))
+            parser.error(f"{flag} does not belong to --channel alien.")
+    if args.master and args.role != WORKER:
+        parser.error("--master needs --role worker.")
+    master = args.master
+    if args.role == WORKER:
+        master = master or os.environ.get("AGENT_BRIDGE_MASTER") or None
+    limit = args.send_limit
+    forward = ["--listen" if args.listen else "--connect",
+               f"--send-limit={limit}"]
+    if args.role:
+        forward.append(f"--role={args.role}")
+    if master:
+        forward.append(f"--master={master}")
+    forward += [f"--peer-key={key}" for key in args.peer_key or []]
+    for flag, takes_value in ALIEN_OPTIONS:
+        value = getattr(args, flag[2:].replace("-", "_"))
+        if value is None:
+            continue
+        if flag == "--room-name":
+            flag = "--room"
+        if not takes_value:
+            forward.append(flag)
+        else:
+            forward += [f"{flag}={one}" for one in
+                        (value if isinstance(value, list) else [value])]
+    try:
+        return alien.start(forward)
+    except BridgeError as error:
+        print(error, file=sys.stderr)
+        return 1
+
+
 def main() -> int:
     _tolerate_bad_text()
     # python3 -c leaves argv[0] as "-c", so the launcher names itself instead.
     prog = safe(os.environ.get("AGENT_BRIDGE_PROG") or "agent-bridge.sh")[:32]
     parser = argparse.ArgumentParser(prog=prog, description="Guided agent-bridge between two peers")
-    parser.add_argument("--channel", choices=sorted([*CHANNELS, "tailcat"]),
+    parser.add_argument("--channel", choices=sorted([*CHANNELS, "alien", "tailcat"]),
                         default="telegram")
     side = parser.add_mutually_exclusive_group()
     side.add_argument("--listen", action="store_true",
-                      help="tailcat: wait for the one client named by --peer-key")
+                      help="tailcat: wait for the one client named by --peer-key; "
+                           "alien: be the hub")
     side.add_argument("--connect", action="store_true",
-                      help=f"tailcat: dial the address in ${ADDRESS}")
+                      help=f"tailcat: dial the address in ${ADDRESS}; "
+                           "alien: join the hub")
     parser.add_argument("--peer-key", action="append",
                         help="tailcat: the connecting side's public nodekey. For a "
                              "group, repeat it as NAME=nodekey:...; this side is "
@@ -258,9 +349,10 @@ def main() -> int:
                              "labels incoming text, never executes it")
     parser.add_argument("--send-limit", type=int,
                         default=os.environ.get("AGENT_BRIDGE_SEND_LIMIT")
-                        or SENDS_PER_MINUTE,
+                        or None,
                         help="typed lines sent per minute before further ones "
-                             "wait; 0 removes the limit")
+                             f"wait; 0 removes the limit. {SENDS_PER_MINUTE}, or "
+                             f"{ALIEN_SENDS_PER_MINUTE} on alien")
     parser.add_argument("--room-id", default=os.environ.get("AGENT_BRIDGE_ROOM_ID"),
                         help="numeric chat id; with --peer-id and a token in "
                              f"${TOKEN} the session needs no terminal")
@@ -278,9 +370,22 @@ def main() -> int:
                              "for the guided wizard, where it follows the title")
     parser.add_argument("room", nargs="?")
     parser.add_argument("peer", nargs="?")
-    args = parser.parse_args()
+    if _offers_alien(sys.argv[1:]):
+        _alien_options(parser)
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        for word in unknown:
+            flag = word.partition("=")[0]
+            if flag in dict(ALIEN_OPTIONS):
+                parser.error(f"{flag} belongs to --channel alien.")
+        parser.error("unrecognized arguments: " + " ".join(unknown))
+    if args.send_limit is None:
+        args.send_limit = (ALIEN_SENDS_PER_MINUTE if args.channel == "alien"
+                           else SENDS_PER_MINUTE)
     if args.send_limit < 0:
         parser.error("--send-limit cannot be negative.")
+    if args.channel == "alien":
+        return _alien(parser, args)
     limit = RateLimit(args.send_limit) if args.send_limit else None
     direct = args.channel == "tailcat"
     if direct and not (args.listen or args.connect):

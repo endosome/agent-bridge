@@ -9,3 +9,6 @@ venv/
 
 # Test coverage data
 .coverage
+
+# Rust build output
+alien/target/

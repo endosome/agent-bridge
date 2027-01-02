@@ -23,6 +23,13 @@ locally, before a release.
 Without Docker the Telegram scenarios are skipped with a message, and the run
 fails if `CI` is set.
 
+- **alien** needs cargo, and runs the real program; only the network is loopback.
+  `level1_alien.py` runs `Shared` and `Three` on it (wrapping each typed line as
+  `* =t ...`, since its lines have a grammar), the agent commands, cargo, the tool
+  server, kills, a stopped side, a hostile process writing into a ring, and the
+  network transport with packets dropped. `$AGENT_BRIDGE_ALIEN_BIN` picks the build.
+  Not covered: two real machines, a real network, and anything but x86_64.
+
 ## What the fake Telegram assumes
 
 The fake is our reading of Telegram, not Telegram. The live level checks that

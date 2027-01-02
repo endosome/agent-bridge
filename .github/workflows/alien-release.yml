@@ -1,0 +1,41 @@
+name: alien release
+
+# Builds the alien program from a tagged commit, tests it, and publishes it.
+# The launcher does not run it until a later commit writes the tag and the
+# printed SHA-256 into agent_bridge/alien.py (RELEASE and SHA256).
+on:
+  push:
+    tags: ["alien-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup target add x86_64-unknown-linux-musl
+      - run: bash check.sh
+      - name: Build
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release --locked --manifest-path alien/Cargo.toml \
+              --target x86_64-unknown-linux-musl
+          cp alien/target/x86_64-unknown-linux-musl/release/alien alien-x86_64-linux
+      - name: Test what will be published
+        env:
+          AGENT_BRIDGE_ALIEN_BIN: ${{ github.workspace }}/alien-x86_64-linux
+        run: python3 -I -B e2e/level1_alien.py
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sum=$(sha256sum alien-x86_64-linux | cut -d' ' -f1)
+          gh release create "$GITHUB_REF_NAME" alien-x86_64-linux --verify-tag \
+              --title "$GITHUB_REF_NAME" \
+              --notes "Built from $GITHUB_SHA. SHA-256: $sum"
+          echo "RELEASE = \"$GITHUB_REF_NAME\", SHA256 = \"$sum\"" >> "$GITHUB_STEP_SUMMARY"
