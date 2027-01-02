@@ -383,7 +383,8 @@ One was published for GotaTun, Mullvad's fork, which is not this library.
 - Two paths: every sealed packet goes on both, and WireGuard's own counter drops the
   second copy. A probe every half second on each path alone finds a silent one.
 - Gear 3 leaves routing and ARP to the kernel: the ordinary socket stays open, teaches
-  the next hop's address, and takes over when the fast way is silent for 2 s.
+  the next hop's address, and takes over when the fast way is silent for 2 s. It always copies: with zero copy a
+  stopped side could stop the card's whole queue, for other programs too.
 - Added to the decisions' risks: on one machine any process of the same user can take
   a name over.
 
@@ -458,3 +459,8 @@ as `(DIRECTIVE)` from the wrong sender, and a name takeover that ended both side
 the tests had passed before it. Thirteen were fixed at once and the
 fourteenth, a cancelled call of the tool server, later. This was not the review by somebody
 else, nor an audit.
+
+A second agent reviewed two paths, gear 3, `ops` and cancelled calls. Nine findings, all
+fixed: among them lines answered to a call that had just been cancelled, zero copy (now
+off), and false notices about a path. A new test found that the network thread kept the
+rights given for `--xdp`; no thread does now.

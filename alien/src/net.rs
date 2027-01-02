@@ -146,6 +146,7 @@ struct Tunnel {
     routes: [Option<Route>; PATHS],
     heard: [u64; PATHS],
     quiet: [bool; PATHS],
+    since: u64, // when the connection began
     probed: u64,
     reply: Option<(Vec<u8>, u64, usize)>, // the last handshake answer, when, and on which path
 }
@@ -242,6 +243,7 @@ impl Tunnel {
             routes: [None; PATHS],
             heard: [0; PATHS],
             quiet: [false; PATHS],
+            since: 0,
             probed: 0,
             reply: None,
         }
@@ -249,6 +251,17 @@ impl Tunnel {
 
     fn renew(&mut self) {
         self.tunn = Tunn::new(self.secret.clone(), self.peer, None, Some(10), self.index, None);
+    }
+
+    /// A connection begins: how the paths were before it says nothing.
+    fn begin(&mut self) {
+        self.since = sys::now_ns();
+        for heard in &mut self.heard {
+            if self.since.saturating_sub(*heard) > HOP_NS {
+                *heard = 0;
+            }
+        }
+        self.quiet = [false; PATHS];
     }
 
     /// An authentic packet came this way, so this is where the peer is now.
@@ -310,8 +323,9 @@ impl Tunnel {
                     // An answer goes where the question came from, and on the other
                     // path too if that one is known.
                     socket.put(length, &from);
+                    let now = sys::now_ns();
                     for route in self.routes.iter().flatten().filter(|route| route.path != from.path) {
-                        socket.put(length, route);
+                        socket.put(length, &self.way(route, now));
                     }
                     input = &[];
                 }
@@ -320,12 +334,9 @@ impl Tunnel {
                     self.learn(from);
                     return got;
                 }
-                TunnResult::Done => {
-                    if !datagram.is_empty() && input.is_empty() && self.routes[from.path].is_none() {
-                        self.learn(from);
-                    }
-                    return None;
-                }
+                // A handshake alone teaches no address: a hub that has restarted would
+                // take an old one that somebody recorded.
+                TunnResult::Done => return None,
                 _ => {
                     // The second copy of a question that was answered on the other
                     // path. That path may be dead on the way back: answer here too.
@@ -372,13 +383,15 @@ impl Tunnel {
             return; // not one path: the link's own silence deals with that
         }
         for path in 0..socket.paths.len() {
-            if self.heard[path] == 0 {
-                self.heard[path] = now;
-            }
-            let quiet = now.saturating_sub(self.heard[path]) > PATH_SILENCE_NS;
+            let heard = self.heard[path];
+            let quiet = now.saturating_sub(heard.max(self.since)) > PATH_SILENCE_NS;
             if quiet != self.quiet[path] {
                 self.quiet[path] = quiet;
-                let what = if quiet { "is silent. The other path carries on." } else { "is back." };
+                let what = match (quiet, heard) {
+                    (true, 0) => "has carried nothing yet. The other path carries on.",
+                    (true, _) => "is silent. The other path carries on.",
+                    _ => "is back.",
+                };
                 eprintln!("Path {} to {} {what}", path + 1, self.label);
             }
         }
@@ -659,6 +672,8 @@ fn past_kernel(udp: &UdpSocket, interface: Option<&String>) -> Result<Option<Xdp
     };
     if ours.ip().is_unspecified() {
         ours.set_ip(xdp::address_of(name)?);
+    } else if !xdp::holds(name, *ours.ip()) {
+        return Err(format!("--xdp {name}: that interface does not have the address {}.", ours.ip()));
     }
     Xdp::open(name, ours).map(Some)
 }
@@ -865,6 +880,7 @@ fn greet(remote: &mut Remote, socket: &mut Socket, door: &Door, poll: &Poll, par
     let watched = poll.add(end.bell.as_raw_fd(), WAKE).and_then(|_| poll.add(end.stream.as_raw_fd(), WAKE));
     if watched.is_ok() {
         remote.link = Some(Link::new(end, parsed.link));
+        remote.tunnel.begin();
         remote.tunnel.send(socket, &welcome);
     }
 }
@@ -970,6 +986,7 @@ fn dial(mut tunnel: Tunnel, mut socket: Socket, mut poll: Poll, asks: Receiver<A
                         poll.add(end.bell.as_raw_fd(), WAKE).and_then(|_| poll.add(end.stream.as_raw_fd(), WAKE));
                     if watched.is_ok() {
                         link = Some(Link::new(end, id));
+                        tunnel.begin();
                     }
                 }
                 continue;

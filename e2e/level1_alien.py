@@ -715,11 +715,38 @@ class Commands(Alien):
         number = None
         while number != 99:
             number, text = heard()
+            # A client may drop an answer that crossed its cancellation: such a line
+            # was handed over, so it counts once here, and it must not come again.
             got += text.split("\n")
         recv(100, timeout=1)
         got += heard()[1].split("\n")
         for number in range(1, 41):
             self.assertEqual(sum(f"?x{number} now" in line for line in got), 1, (number, got))
+
+    def test_a_cancellation_that_is_there_first_wins(self):
+        self.team()
+        self.drain("bob")
+        process, say, recv, heard = self.raw_server("bob")
+        for number in range(1, 13):
+            recv(number)
+            until(lambda: "bob listening" in self.cmd("hub", "who").stdout, what="bob waits")
+            process.send_signal(signal.SIGSTOP)
+            say("notifications/cancelled", requestId=number)
+            self.cmd("hub", "send", f"bob ?x{number} now")
+            process.send_signal(signal.SIGCONT)
+            recv(number + 100, timeout=5)
+            self.assertEqual(heard(), (number + 100, f"[hub] (DIRECTIVE) ?x{number} now"))
+
+    def test_a_client_that_closes_its_end_takes_no_line_with_it(self):
+        self.team()
+        self.drain("bob")
+        process, _, recv, _ = self.raw_server("bob")
+        recv(1)
+        until(lambda: "bob listening" in self.cmd("hub", "who").stdout, what="bob waits")
+        process.stdin.close()
+        self.assertEqual(process.wait(10), 0)
+        self.cmd("hub", "send", "bob ?y still there")
+        self.assertIn("?y still there", self.recv("bob"))
 
     def test_a_call_cancelled_before_it_began_and_a_client_that_goes(self):
         self.team()
@@ -982,6 +1009,24 @@ class Network(Commands):
             hub.expect(f"Path {number} to rem is back", "err")
             rem.expect(f"Path {number} to the hub is back", "err")
         self.assertNotIn("Joining again", rem.err)
+
+    def test_one_path_to_a_hub_with_two_is_not_called_a_failure(self):
+        self.two_paths()
+        self.ports = self.ports[:1]
+        hub, _ = self.hub(), self.remote("rem")
+        hub.expect("Path 2 to rem has carried nothing yet", "err")
+        self.assertNotIn("is silent", hub.err)
+
+    def test_a_side_that_comes_back_finds_both_paths_well(self):
+        self.two_paths()
+        hub, rem = self.hub(), self.remote("rem")
+        time.sleep(1.5)
+        self.far_cmd("rem", "quit")
+        rem.wait()
+        time.sleep(4)
+        self.remote("rem")
+        time.sleep(5)
+        self.assertNotIn("Path ", hub.err)
 
     def test_at_most_two_paths(self):
         side = self.spawn(["--channel", "alien", "--connect", "--hub-key", self.keys["hub"][1],

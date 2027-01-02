@@ -194,10 +194,11 @@ impl Queue {
         for frame in 0..INCOMING {
             made.fill.push(u64::from(frame) * CHUNK as u64);
         }
-        // Without a flag for it, the kernel takes zero copy where the driver has it.
+        // Always a copy. Without one, every packet that the card's queue receives would
+        // land in our frames, and a side that is stopped would stop the whole queue.
         let to = libc::sockaddr_xdp {
             sxdp_family: libc::AF_XDP as u16,
-            sxdp_flags: libc::XDP_USE_NEED_WAKEUP,
+            sxdp_flags: libc::XDP_USE_NEED_WAKEUP | libc::XDP_COPY,
             sxdp_ifindex: interface,
             sxdp_queue_id: queue,
             sxdp_shared_umem_fd: 0,
@@ -205,10 +206,6 @@ impl Queue {
         // SAFETY: a valid address structure and its size.
         check(unsafe { libc::bind(made.fd.as_raw_fd(), (&to as *const libc::sockaddr_xdp).cast(), size_of_val(&to) as u32) })?;
         Ok(made)
-    }
-
-    fn zero_copy(&self) -> bool {
-        ask::<libc::xdp_options>(&self.fd, libc::XDP_OPTIONS).is_ok_and(|o| o.flags & libc::XDP_OPTIONS_ZEROCOPY != 0)
     }
 
     /// The bytes of a frame, if the kernel's numbers lie inside the area.
@@ -457,6 +454,32 @@ pub struct Xdp {
     _map: OwnedFd,
 }
 
+/// Does the interface have this address, as its first or as another one?
+pub fn holds(name: &str, address: Ipv4Addr) -> bool {
+    let mut found = false;
+    // SAFETY: the list and its strings live until freeifaddrs, and an address of the
+    // family AF_INET is a sockaddr_in.
+    unsafe {
+        let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut list) != 0 {
+            return false;
+        }
+        let mut next = list;
+        while let Some(one) = next.as_ref() {
+            if !one.ifa_addr.is_null() && i32::from((*one.ifa_addr).sa_family) == libc::AF_INET {
+                let its = std::ptr::read_unaligned(one.ifa_addr.cast::<libc::sockaddr_in>()).sin_addr.s_addr;
+                let label = std::ffi::CStr::from_ptr(one.ifa_name).to_bytes();
+                // A second address may be labelled eth0:1.
+                let label = label.split(|&byte| byte == b':').next();
+                found |= label == Some(name.as_bytes()) && Ipv4Addr::from(u32::from_be(its)) == address;
+            }
+            next = one.ifa_next;
+        }
+        libc::freeifaddrs(list);
+    }
+    found
+}
+
 /// The interface's own IPv4 address.
 pub fn address_of(name: &str) -> Result<Ipv4Addr, String> {
     let wrong = || format!("No interface {name} with an IPv4 address.");
@@ -520,8 +543,7 @@ impl Xdp {
         }
         let program = load(&program(map.as_raw_fd(), ours)).map_err(|e| refused("loading the filter", e))?;
         let link = attach(&program, index).map_err(|e| refused("attaching the filter", e))?;
-        let how = if queues[0].zero_copy() { "without a copy" } else { "in copy mode" };
-        eprintln!("Datagrams to {ours} on {name} go past the kernel, {how}. Everything else is untouched.");
+        eprintln!("Datagrams to {ours} on {name} go past the kernel. Everything else is untouched.");
         Ok(Xdp { queues, ours, turn: 0, _link: link, _program: program, _map: map })
     }
 

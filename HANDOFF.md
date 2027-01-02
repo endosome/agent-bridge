@@ -80,25 +80,15 @@ locally. On the maintainer's machine the Telegram test bots and group already
 exist, and their settings are in `~/.config/agent-bridge-e2e.env`: pass it as
 `E2E_TG_FILE`, and never print it.
 
-Last results:
-
-| What | Result | Code |
-| --- | --- | --- |
-| `check.sh` | 306 tests OK, 1 skipped (the real-tailcat test) | `f3e9271` |
-| `e2e/run.sh` | 21 tailcat and 26 Telegram scenarios, none failed | `f3e9271` |
-| `tailcat-live` | 2 of 2 passed | before `f3e9271` |
-| `telegram-live` | 6 of 6 passed | before `f3e9271` |
-
-`f3e9271` changed how a refused role `ack` is handled, so run the live levels
-again before relying on them.
-
-On `alien-speak`, 2027-01-02, offline only:
+Last results, 2027-01-02:
 
 | What | Result |
 | --- | --- |
-| `check.sh` | 438 unit tests OK, 1 skipped (2 on Python 3.8); 30 Rust tests |
-| `e2e/run.sh` | 39 tailcat, 42 Telegram and 59 alien scenarios, none failed |
-| Gear 2 between two containers, by hand | lines, a claim and a 1 MB file arrived; 2000 lines timed |
+| `check.sh` | 442 unit tests OK, 1 skipped; 34 Rust tests |
+| `e2e/run.sh` | 39 tailcat, 42 Telegram and 72 alien scenarios, none failed |
+| `e2e/run.sh alien-xdp` | 7 of 7 passed |
+| `tailcat-live` | 3 of 3 passed |
+| `telegram-live` | all 7 passed on `8d096ef`; the three-bot test again on `019ee98` |
 
 ## Learned the hard way
 

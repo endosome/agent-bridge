@@ -224,6 +224,10 @@ class Xdp(unittest.TestCase):
                           f"--peer-key rem={self.key['rem']}")
         self.assertIn("nope0", text)
         self.assertIn("ENDED", text)
+        text = self.start("hub", "--listen", "--udp 127.0.0.1:7700",
+                          f"--xdp {self.interface('hub')}", f"--peer-key rem={self.key['rem']}")
+        self.assertIn("does not have the address 127.0.0.1", text)
+        self.assertIn("ENDED", text)
 
     def test_a_user_whose_program_root_gave_the_rights(self):
         self.boxes(hub=(*CAPS, "SETFCAP"))

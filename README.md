@@ -765,8 +765,9 @@ Instead of a shell command for each line, an agent with an MCP client can run
 
 beside its running side. It offers `send`, `ask`, `recv`, `who`, `board`, `pin`,
 `coin`, `def`, `books` and `lat`. A `recv` or `ask` that names no time waits 45 s.
-If the client cancels one that waits, its lines stay for the next `recv`. A `send`
-or `ask` that is cancelled may have been sent already.
+If the client cancels one that waits, its lines stay for the next `recv`; lines already
+handed to the client do not come back. A `send` or `ask` that is cancelled may have been
+sent already.
 
 ### Between machines
 
@@ -807,6 +808,9 @@ machines you own, and **whether it is faster on yours has not been measured**.
   traffic on the interface passes as before. But putting the filter into a driver can
   restart the link for a moment, so do not try it first on a machine you reach only
   through that interface.
+- **The firewall of this machine does not see these packets**: iptables and nftables
+  rules for the port have no effect. Packets from strangers are still refused by their
+  key.
 - If it cannot work, the side says why and does not start. The filter goes when the
   side ends, however it ends. One side at a time can use an interface this way.
 - It needs memory that may be locked, 2 MB for each receive queue of the card: see

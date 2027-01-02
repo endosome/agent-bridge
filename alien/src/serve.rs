@@ -128,10 +128,16 @@ struct Server {
 }
 
 impl Server {
-    /// Waits for the side's answer, and for news of the client.
-    fn wait(&mut self, id: &Value) -> Result<End, String> {
+    /// Waits for the side's answer, and for news of the client. That news goes
+    /// first: an answer to a cancelled call would be thrown away by the client.
+    /// `taking`: the answer brings lines, and a client that has closed its end is
+    /// leaving and may not read them.
+    fn wait(&mut self, id: &Value, taking: bool) -> Result<End, String> {
         let Some(side) = &mut self.side else { return Err("The side stopped.".into()) };
         loop {
+            if taking && self.input.ended {
+                return Ok(End::Nobody);
+            }
             let watched = [
                 (side.as_raw_fd(), libc::POLLIN),
                 (1, 0),
@@ -139,12 +145,12 @@ impl Server {
                 (if self.input.ended { -1 } else { 0 }, libc::POLLIN),
             ];
             let found = sys::wait_for(&watched, self.spin);
-            if found[0] != 0 {
-                return answer(side).map(End::Answer);
-            }
             self.deserted = found[1] != 0;
             if self.deserted || (found[2] != 0 && self.input.read(Some(id))) {
                 return Ok(End::Nobody);
+            }
+            if found[0] != 0 && !(taking && self.input.ended) {
+                return answer(side).map(End::Answer);
             }
         }
     }
@@ -165,7 +171,8 @@ impl Server {
         }
         let mut request = arguments.as_object().cloned().unwrap_or_default();
         request.insert("cmd".into(), json!(name));
-        if matches!(name, "recv" | "ask") && request.get("timeout").is_none_or(Value::is_null) {
+        let taking = matches!(name, "recv" | "ask");
+        if taking && request.get("timeout").is_none_or(Value::is_null) {
             request.insert("timeout".into(), json!(WAIT_SECONDS));
         }
         if name == "recv" {
@@ -178,7 +185,7 @@ impl Server {
             Some(stream) => stream,
             None => self.side.insert(self.target.connect()?),
         };
-        let end = ask(stream, &request).and_then(|_| self.wait(id)).inspect_err(|_| self.side = None)?;
+        let end = ask(stream, &request).and_then(|_| self.wait(id, taking)).inspect_err(|_| self.side = None)?;
         let text = |answer: &Value, keys: &[&str]| {
             let lines = keys.iter().flat_map(|key| answer[*key].as_array().into_iter().flatten());
             lines.filter_map(Value::as_str).collect::<Vec<_>>().join("\n")
@@ -186,7 +193,7 @@ impl Server {
         let answer = match end {
             End::Answer(answer) => answer,
             End::Nobody => {
-                let late = self.abandon().filter(|_| matches!(name, "recv" | "ask"));
+                let late = self.abandon().filter(|_| taking);
                 let lines = late.map(|answer| text(&answer, &["out"])).filter(|lines| !lines.is_empty());
                 if let Some(lines) = lines {
                     let held = self.held.take().map(|held| held + "\n").unwrap_or_default();
@@ -255,6 +262,9 @@ pub fn run(args: &[String]) -> Result<i32, String> {
         if server.deserted {
             break;
         }
+    }
+    if let Some(lines) = server.held {
+        eprintln!("The client left before it read these lines:\n{lines}");
     }
     Ok(0)
 }

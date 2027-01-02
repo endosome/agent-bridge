@@ -48,6 +48,10 @@ send and ask take the line as one argument, or on standard input.";
 
 fn main() {
     let mut args = command_first(std::env::args().skip(1).collect());
+    // A program that root gave rights needs them for --xdp and for nothing else.
+    if !args.iter().any(|arg| arg == "--xdp" || arg.starts_with("--xdp=")) {
+        let _ = sys::drop_capabilities();
+    }
     let command = if args.is_empty() { String::new() } else { args.remove(0) };
     let status = match command.as_str() {
         "side" => side(args),
