@@ -78,6 +78,7 @@ class Only(Telegram):
         side = self.side("a", None, pinned=pinned)
         side.expect("fresh enough")
         side.expect("Skipped 1 group message(s)", "err")
+        side.expect("Written lines among them: 1.", "err")
         self.assertNotIn("too old", side.out)
 
     def test_pinned_side_drops_beyond_5_seconds(self):
@@ -99,6 +100,7 @@ class Only(Telegram):
         FAKE.age(self.bot["b"], 70)          # as if b had started that much later
         b = self.side("b", "worker", pinned=False)
         b.expect("Skipped 1 group message(s)", "err")
+        b.expect("Written lines among them: 0.", "err")
         time.sleep(3)
         self.assertNotIn("Bound to group", b.err)
         self.assertEqual(self.bot["b"].count("sendMessage"), 0)

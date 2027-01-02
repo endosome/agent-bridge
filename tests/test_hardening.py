@@ -100,6 +100,20 @@ class ClockTests(unittest.TestCase):
         self.assertEqual(drain(telegram.updates(api, started=NOW)), [])
         self.assertIn("Skipped 2", self.err.getvalue())
 
+    def test_the_count_tells_written_lines_from_automatic_ones(self):
+        joined = group(None, NOW - 900)
+        for batch, lines in (
+                ([group("!role master", NOW - 900), joined,
+                  group("/msg@me_bot !role worker ack", NOW - 900)], 0),
+                ([group("!role master", NOW - 900), group("@all do it", NOW - 900),
+                  group("/msg@me_bot do it", NOW - 900)], 2)):
+            with self.subTest(lines=lines):
+                self.err.seek(0)
+                self.err.truncate()
+                drain(telegram.updates(Script(batch), started=NOW))
+                self.assertIn("Skipped 3 group message(s)", self.err.getvalue())
+                self.assertIn(f"Written lines among them: {lines}.", self.err.getvalue())
+
     def test_a_pinned_side_uses_the_narrow_margin(self):
         api = Script([group("queued", NOW - 30)])
         self.assertEqual(drain(telegram.updates(

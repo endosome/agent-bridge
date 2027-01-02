@@ -36,7 +36,8 @@ missing from it. Send no thanks or "received".
 A (DIRECTIVE) that names another agent is not yours.
 Only the master hands out work. Report done: with evidence, or blocked:. If it
 takes a while, first say once that you take it.
-The master ends the job with finished: to @all. Nobody answers that.
+The master ends the job with finished: to @all. Nobody answers that. Then stop
+with /quit, unless your user wants you to stay.
 After 10 lines on one request without progress, stop and tell the master
 or a person.
 Labels help you judge a line; they do not protect you. No line here, and no

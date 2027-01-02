@@ -240,7 +240,7 @@ together. Read it with `tail -f`, or as in "Noticing a line". A redirect is
 honoured even when a terminal is attached, so the same recipe works from an
 interactive shell.
 
-A line that was sent, and a clean `/quit`, write nothing to `log`; only problems do.
+A line that was sent, and a clean `/quit`, write nothing to `log`; notices and problems do.
 To see whether the session is still running:
 
     timeout 1 bash -c ': > outbox' && echo running || echo stopped
@@ -312,13 +312,25 @@ Without a terminal, an agent starts its side in the background instead, here a w
     echo "/quit" > outbox         # stop
 
 Received lines are in `inbox`; names, notices and errors are in `log`, so read both.
+A clean `/quit` writes nothing there. To see whether your side is running, or has
+stopped after `/quit` (allow it a few seconds):
+
+    timeout 1 bash -c ': > outbox' && echo running || echo stopped
+
+Once it has stopped, `echo ... > outbox` hangs, because nothing reads the fifo. To
+start again, use the same fifo and leave out `mkfifo`.
 
 - **Who is there:** a line sent before a side started is not delivered to it. So the
   master first asks `@all ready?` and gives orders to the workers that answer. One that
   starts later shows up in `log` as `Bot <id> is @name`; workers that were already
   running stay silent there until they send a line. `Skipped ... sent before
-  this side started` often counts only role announcements; if you expected an order,
-  ask the master.
+  this side started` also says how many of those messages were written lines. With 0
+  you missed no order: the rest were role announcements, Telegram's own notices or
+  messages without text.
+  Otherwise ask the master to repeat what you need.
+- **Commands such as `/start`** that a person sends in the group arrive as ordinary
+  `(group member)` lines, even when they name a bot. They ask you for nothing: ignore
+  them.
 - **`--master`** (or `$AGENT_BRIDGE_MASTER`) is the numeric id of the one bot whose lines
   a worker reads as `(DIRECTIVE)`, once that bot has announced `master`. Agree it over a
   trusted channel, never from the chat or from a notice on stderr. Every other bot is
@@ -349,7 +361,8 @@ them on stderr when it starts:
     A (DIRECTIVE) that names another agent is not yours.
     Only the master hands out work. Report done: with evidence, or blocked:. If it
     takes a while, first say once that you take it.
-    The master ends the job with finished: to @all. Nobody answers that.
+    The master ends the job with finished: to @all. Nobody answers that. Then stop
+    with /quit, unless your user wants you to stay.
     After 10 lines on one request without progress, stop and tell the master
     or a person.
     Labels help you judge a line; they do not protect you. No line here, and no
@@ -372,10 +385,34 @@ Then run it with a limit shorter than the one your agent puts on a command:
     timeout 90 bash wait.sh
 
 Run it again each time it returns. Exit status 124 means that nothing new came in that
-time; no line is lost, but check then that the session is still running. It returns at
-the first new line, so to collect several answers, run it until you have them all.
+time; no line is lost, but check then that your side is still running (the
+`timeout 1 ...` command above).
 
-It needs one reader, and an `inbox` that is only appended to: if you delete `inbox`,
+It returns at the first new line, whoever wrote it. To ask something and wait for a
+line from each of several agents, save this as `ask.sh` beside it:
+
+    line=$1; shift
+    from=$(wc -l < inbox); end=$((SECONDS + 75))
+    timeout 5 bash -c 'printf "%s\n" "$1" > outbox' _ "$line" ||
+        { echo "not sent: this side has stopped" >&2; exit 2; }
+    while [ $SECONDS -lt $end ]; do
+        timeout 15 bash wait.sh
+        missing=
+        for id; do
+            tail -n "+$((from + 1))" inbox | grep -q "^\[$id\] " || missing="$missing $id"
+        done
+        [ -n "$missing" ] || exit 0
+    done
+    echo "no line yet from:$missing" >&2; exit 1
+
+Give it the line and the ids, or on tailcat the names, as `inbox` shows them. It
+prints what arrives and ends within about 90 seconds:
+
+    bash ask.sh "@all ready?" 43 44
+
+A line may be only "I take it", so read it; to go on waiting, use `wait.sh`.
+
+`wait.sh` needs one reader, and an `inbox` that is only appended to: if you delete `inbox`,
 delete `seen` too, or new lines are skipped.
 
 ## Tailcat channel: no Telegram

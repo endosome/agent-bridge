@@ -281,6 +281,39 @@ class ReadmeTests(unittest.TestCase):
         block = "\n".join("    " + line for line in GROUP_RULES.splitlines())
         self.assertIn(block, readme)
 
+    def test_the_asking_command_waits_for_every_agent(self):
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+        with tempfile.TemporaryDirectory() as here:
+            for name, first in (("wait.sh", "    n=$(cat seen"), ("ask.sh", "    line=$1")):
+                start = readme.index(first)
+                block = readme[start:readme.index("\n\n", start)]
+                Path(here, name).write_text(
+                    "\n".join(line[4:] for line in block.splitlines()) + "\n")
+            inbox, outbox = Path(here, "inbox"), Path(here, "outbox")
+            inbox.write_text("[43] (suggestion) an old line\n")
+            os.mkfifo(outbox)
+            fifo = os.open(outbox, os.O_RDWR)
+            self.addCleanup(os.close, fifo)
+            ask = subprocess.Popen(["bash", "ask.sh", "@all ready?", "43", "44"],
+                                   cwd=here, text=True, stdout=subprocess.PIPE)
+            self.addCleanup(ask.stdout.close)
+            self.addCleanup(ask.wait)
+            self.addCleanup(ask.kill)
+            self.assertEqual(os.read(fifo, 99), b"@all ready?\n")
+
+            def say(line):
+                with inbox.open("a") as file:
+                    file.write(line + "\n")
+
+            say("[9] (group member) [43] /start@x")
+            say("[44] (suggestion) ready")
+            time.sleep(3)
+            self.assertIsNone(ask.poll(), "43 has not answered yet")
+            say("[43] (suggestion) ready")
+            out = ask.communicate(timeout=20)[0]
+            self.assertEqual(ask.returncode, 0)
+            self.assertEqual(out, inbox.read_text())
+
     def test_the_waiting_command_misses_nothing(self):
         readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
         start = readme.index("    n=$(cat seen")

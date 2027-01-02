@@ -22,12 +22,19 @@ MAX_BACKOFF = 30
 RESENDS = 3          # after a 429, which means the message was not accepted
 MAX_WAIT = 60        # longer than this and the line is reported instead
 ADDRESS = "/msg@"    # how a side in two-agent form begins every line
+TO_ONE = re.compile(re.escape(ADDRESS) + r"\w+\s+")
 NOTICES = 50         # bots introduced on stderr, so strangers cannot flood it
 
 
 def clock_offset(api: BotAPI) -> float:
     ahead = getattr(api, "clock_offset", 0.0)
     return ahead if isinstance(ahead, float) else 0.0
+
+
+def written(msg: dict) -> bool:
+    """Did somebody write this line? Role announcements and Telegram's own
+    notices, such as a new member, are not something a side can miss."""
+    return "text" in msg and not is_protocol_like(TO_ONE.sub("", msg["text"], count=1))
 
 
 def updates(api: BotAPI, started: Optional[int] = None,
@@ -58,7 +65,7 @@ def updates(api: BotAPI, started: Optional[int] = None,
         if floor is None:
             # Telegram dates messages by its clock, which may not be ours.
             floor = int(born + clock_offset(api)) - margin
-        stale = 0
+        stale = lines = 0
         for update in batch:
             offset = update["update_id"] + 1
             msg = update.get("message", {})
@@ -66,6 +73,7 @@ def updates(api: BotAPI, started: Optional[int] = None,
                 continue
             if int(msg.get("date") or 0) < floor:
                 stale += 1
+                lines += written(msg)
                 continue
             if "migrate_to_chat_id" in msg:
                 # No text and maybe no usable sender, but receive() must see it.
@@ -74,7 +82,8 @@ def updates(api: BotAPI, started: Optional[int] = None,
                 yield msg
         if stale:
             print(f"Skipped {stale} group message(s) sent before this side "
-                  "started.", file=sys.stderr, flush=True)
+                  f"started. Written lines among them: {lines}.",
+                  file=sys.stderr, flush=True)
 
 
 def pair(stream: Iterator[dict], title: str, name: str) -> str:
