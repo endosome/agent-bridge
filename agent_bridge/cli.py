@@ -26,7 +26,7 @@ ALIEN_SENDS_PER_MINUTE = 120     # a machine's own ring, and no provider
 # Options of the alien channel only: (flag, takes a value).
 ALIEN_OPTIONS = (("--name", True), ("--overhear", False), ("--read", True),
                  ("--speak", True), ("--dialect", True), ("--cargo-out", True),
-                 ("--cargo-in", True), ("--room-name", True), ("--udp", True),
+                 ("--cargo-in", True), ("--room-name", True), ("--udp", True), ("--xdp", True),
                  ("--hub-key", True), ("--slang-file", True), ("--pin-core", True),
                  ("--no-stdin", False), ("--spin", False))
 PRINT_GRACE = 5      # seconds an exit waits for a line still being written
@@ -269,6 +269,8 @@ def _alien_options(parser) -> None:
         "--room-name": "which hub on this machine; default if not given",
         "--udp": "hub: ADDRESS:PORT to listen on for other machines; connect: HOST:PORT. "
                  "Twice, on both sides: every packet takes two paths",
+        "--xdp": "send and receive past the kernel on this network interface; needs "
+                 "root or capabilities. The first --xdp is for the first --udp",
         "--hub-key": "connect from another machine: the hub's alien: public key",
         "--slang-file": "hub: where coined phrases are saved",
         "--pin-core": "keep the main thread on this core",
@@ -276,7 +278,7 @@ def _alien_options(parser) -> None:
         "--spin": "never sleep: a processor core for the shortest wait",
     }
     for flag, value in ALIEN_OPTIONS:
-        if flag in ("--dialect", "--udp"):
+        if flag in ("--dialect", "--udp", "--xdp"):
             group.add_argument(flag, action="append", help=helps[flag])
         elif value:
             group.add_argument(flag, help=helps[flag])

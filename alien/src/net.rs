@@ -13,6 +13,8 @@
 //! With `--udp` given twice there are two paths, as the A and B lines of an
 //! exchange: each sealed packet goes out on both, and the first copy to arrive
 //! counts. The tunnel's own counter refuses the second.
+//!
+//! With `--xdp` the same datagrams go past the kernel: see `xdp.rs`.
 
 use crate::frame::*;
 use crate::hub::{Adopted, Door, SPIN_NS};
@@ -20,12 +22,13 @@ use crate::link::{End, Join};
 use crate::ring::Fault;
 use crate::side::Connector;
 use crate::sys::{self, Poll};
+use crate::xdp::{self, Hop, Xdp};
 use boringtun::noise::{handshake::parse_handshake_anon, Packet, Tunn, TunnResult};
 use boringtun::x25519::{PublicKey, StaticSecret};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::net::{IpAddr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -40,6 +43,7 @@ const ACK_AFTER: u32 = 32;
 pub const PATHS: usize = 2;
 const PROBE_NS: u64 = 500_000_000;
 const PATH_SILENCE_NS: u64 = 3_000_000_000;
+const HOP_NS: u64 = 2_000_000_000; // how long a hardware address is believed
 
 const HELLO: u8 = 1;
 const DATA: u8 = 2;
@@ -128,6 +132,7 @@ pub fn genkey() -> Result<i32, String> {
 struct Route {
     path: usize,
     address: SocketAddr,
+    hop: Option<Hop>, // it came past the kernel, and can go back so
 }
 
 /// A WireGuard tunnel to one peer, and where that peer last spoke from on each
@@ -147,6 +152,7 @@ struct Tunnel {
 
 struct Path {
     udp: UdpSocket,
+    xdp: Option<Xdp>,
     loss: u64, // percent of packets dropped on purpose, for tests
 }
 
@@ -158,40 +164,64 @@ struct Socket {
 }
 
 impl Socket {
-    fn new(sockets: Vec<UdpSocket>) -> io::Result<Socket> {
+    fn new(sockets: Vec<(UdpSocket, Option<Xdp>)>) -> io::Result<Socket> {
         // One number for every path, or one for each: 100,0.
         let loss = std::env::var("AGENT_BRIDGE_ALIEN_TEST_LOSS").unwrap_or_default();
         let loss: Vec<u64> = loss.split(',').map(|part| part.parse().unwrap_or(0)).collect();
         let mut paths = Vec::new();
-        for (index, udp) in sockets.into_iter().enumerate() {
+        for (index, (udp, xdp)) in sockets.into_iter().enumerate() {
             udp.set_nonblocking(true)?;
-            paths.push(Path { udp, loss: *loss.get(index).unwrap_or(&loss[0]) });
+            paths.push(Path { udp, xdp, loss: *loss.get(index).unwrap_or(&loss[0]) });
         }
         Ok(Socket { paths, turn: 0, seed: sys::random_u64() | 1, out: vec![0; 2048] })
     }
 
+    fn descriptors(&self) -> impl Iterator<Item = RawFd> + '_ {
+        let all = |path: &Path| {
+            let past = path.xdp.iter().flat_map(Xdp::descriptors);
+            std::iter::once(path.udp.as_raw_fd()).chain(past).collect::<Vec<_>>()
+        };
+        self.paths.iter().flat_map(all)
+    }
+
     fn watch(&self, poll: &Poll) -> io::Result<()> {
-        self.paths.iter().try_for_each(|path| poll.add(path.udp.as_raw_fd(), SOCKET))
+        self.descriptors().try_for_each(|fd| poll.add(fd, SOCKET))
+    }
+
+    /// An interface that has gone leaves an error on its sockets.
+    fn settle(&self, ready: &[(u64, u32)]) {
+        if ready.iter().any(|(token, events)| *token == SOCKET && events & sys::ERROR != 0) {
+            self.descriptors().for_each(sys::clear_error);
+        }
     }
 
     /// The next datagram of any path, each path in its turn.
     fn take(&mut self, buffer: &mut [u8]) -> Option<(usize, Route)> {
         for _ in 0..self.paths.len() {
             self.turn = (self.turn + 1) % self.paths.len();
-            if let Ok((length, address)) = self.paths[self.turn].udp.recv_from(buffer) {
-                return Some((length, Route { path: self.turn, address }));
+            let path = &mut self.paths[self.turn];
+            if let Some((length, address, hop)) = path.xdp.as_mut().and_then(|xdp| xdp.take(buffer)) {
+                return Some((length, Route { path: self.turn, address, hop: Some(hop) }));
+            }
+            if let Ok((length, address)) = path.udp.recv_from(buffer) {
+                return Some((length, Route { path: self.turn, address, hop: None }));
             }
         }
         None
     }
 
     fn put(&mut self, length: usize, to: &Route) {
-        let path = &self.paths[to.path];
+        let path = &mut self.paths[to.path];
         if path.loss > 0 {
             self.seed ^= self.seed << 13;
             self.seed ^= self.seed >> 7;
             self.seed ^= self.seed << 17;
             if self.seed % 100 < path.loss {
+                return;
+            }
+        }
+        if let (Some(xdp), Some(hop)) = (&mut path.xdp, &to.hop) {
+            if xdp.put(&self.out[..length], to.address, hop) {
                 return;
             }
         }
@@ -230,10 +260,18 @@ impl Tunnel {
     /// Sends what was sealed into `socket.out` on every known path.
     fn put(&self, socket: &mut Socket, length: usize) {
         if length > 0 {
+            let now = sys::now_ns();
             for route in self.routes.iter().flatten() {
-                socket.put(length, route);
+                socket.put(length, &self.way(route, now));
             }
         }
+    }
+
+    /// A route that has been silent goes through the kernel, which finds the next
+    /// hop anew if it has changed.
+    fn way(&self, route: &Route, now: u64) -> Route {
+        let fresh = now.saturating_sub(self.heard[route.path]) < HOP_NS;
+        Route { hop: route.hop.filter(|_| fresh), ..*route }
     }
 
     /// Seals one packet of ours into `socket.out`. Without a session this makes the
@@ -327,7 +365,7 @@ impl Tunnel {
         for route in self.routes.into_iter().flatten() {
             let length = self.seal(socket, &packet(PATH, 0, 0, 0, 0, &[]));
             if length > 0 {
-                socket.put(length, &route);
+                socket.put(length, &self.way(&route, now));
             }
         }
         if self.heard.iter().all(|heard| now.saturating_sub(*heard) > PATH_SILENCE_NS) {
@@ -588,6 +626,7 @@ impl Link {
 /// Sleeps until a datagram, a ring or `timeout`.
 fn rest(poll: &mut Poll, links: &[&Link], timeout: u64, ready: &mut Vec<(u64, u32)>) {
     let quiet = links.iter().fold(true, |quiet, link| link.end.sleep() && quiet);
+    ready.clear();
     if quiet {
         poll.wait(timeout, ready);
     }
@@ -612,13 +651,25 @@ struct Remote {
     replaced: Vec<u64>, // processes that another one with this key took over from
 }
 
-/// The network thread of a hub.
-pub fn serve(addresses: &[String], keys: Vec<(Name, [u8; 32])>, door: Door) -> Result<(), String> {
+/// The way past the kernel for a socket, if an interface was named for it.
+fn past_kernel(udp: &UdpSocket, interface: Option<&String>) -> Result<Option<Xdp>, String> {
+    let Some(name) = interface else { return Ok(None) };
+    let SocketAddr::V4(mut ours) = udp.local_addr().map_err(|e| e.to_string())? else {
+        return Err("--xdp needs an IPv4 address.".into());
+    };
+    if ours.ip().is_unspecified() {
+        ours.set_ip(xdp::address_of(name)?);
+    }
+    Xdp::open(name, ours).map(Some)
+}
+
+/// The network thread of a hub. The first `--xdp` is for the first `--udp`, and so on.
+pub fn serve(addresses: &[String], interfaces: &[String], keys: Vec<(Name, [u8; 32])>, door: Door) -> Result<(), String> {
     let secret = private_key()?;
     let public = PublicKey::from(&secret);
     let mut sockets = Vec::new();
     let mut theirs = String::new();
-    for address in addresses {
+    for (path, address) in addresses.iter().enumerate() {
         let udp = UdpSocket::bind(address).map_err(|e| format!("Cannot listen on {address}: {e}."))?;
         let local = udp.local_addr().map_err(|e| e.to_string())?;
         eprintln!("Listening for other machines on udp {local}.");
@@ -626,7 +677,8 @@ pub fn serve(addresses: &[String], keys: Vec<(Name, [u8; 32])>, door: Door) -> R
             true => format!("--udp <this machine>:{} ", local.port()),
             false => format!("--udp {local} "),
         };
-        sockets.push(udp);
+        let xdp = past_kernel(&udp, interfaces.get(path))?;
+        sockets.push((udp, xdp));
     }
     eprintln!("Their side: {theirs}--hub-key alien:{}", hex(public.as_bytes()));
     let mut socket = Socket::new(sockets).map_err(|e| e.to_string())?;
@@ -748,6 +800,7 @@ pub fn serve(addresses: &[String], keys: Vec<(Name, [u8; 32])>, door: Door) -> R
             let next = links.iter().map(|l| l.status_at()).min().unwrap_or(u64::MAX);
             let timeout = next.saturating_sub(now).clamp(100_000, 50_000_000);
             rest(&mut poll, &links, timeout, &mut ready);
+            socket.settle(&ready);
             for link in links {
                 sys::silence_bell(&link.end.bell);
             }
@@ -822,7 +875,7 @@ struct Ask {
 
 /// For a side whose hub is on another machine: the connector, which hands each
 /// new connection to a network thread that plays the hub to it.
-pub fn remote(addresses: &[String], hub_key: [u8; 32]) -> Result<Connector, String> {
+pub fn remote(addresses: &[String], interfaces: &[String], hub_key: [u8; 32]) -> Result<Connector, String> {
     let secret = private_key()?;
     let mut tunnel = Tunnel::new(secret, PublicKey::from(hub_key), 1, "the hub".into());
     let mut sockets = Vec::new();
@@ -832,9 +885,16 @@ pub fn remote(addresses: &[String], hub_key: [u8; 32]) -> Result<Connector, Stri
             .ok()
             .and_then(|mut found| found.next())
             .ok_or_else(|| format!("Cannot resolve {address}. Use HOST:PORT."))?;
-        let local = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-        sockets.push(UdpSocket::bind(local).map_err(|e| e.to_string())?);
-        tunnel.routes[path] = Some(Route { path, address: target });
+        let local: SocketAddr = match (interfaces.get(path), target.ip()) {
+            (Some(name), IpAddr::V4(_)) => SocketAddrV4::new(xdp::address_of(name)?, 0).into(),
+            (Some(_), _) => return Err("--xdp needs an IPv4 address.".into()),
+            (None, IpAddr::V4(_)) => ([0, 0, 0, 0], 0).into(),
+            (None, IpAddr::V6(_)) => ([0u16; 8], 0).into(),
+        };
+        let udp = UdpSocket::bind(local).map_err(|e| e.to_string())?;
+        let xdp = past_kernel(&udp, interfaces.get(path))?;
+        sockets.push((udp, xdp));
+        tunnel.routes[path] = Some(Route { path, address: target, hop: None });
     }
     let socket = Socket::new(sockets).map_err(|e| e.to_string())?;
     let (send, receive) = std::sync::mpsc::channel::<Ask>();
@@ -985,6 +1045,7 @@ fn dial(mut tunnel: Tunnel, mut socket: Socket, mut poll: Poll, asks: Receiver<A
         let links: Vec<&Link> = link.iter().collect();
         let next = links.first().map_or(now + 50_000_000, |l| l.status_at());
         rest(&mut poll, &links, next.saturating_sub(now).clamp(100_000, 50_000_000), &mut ready);
+        socket.settle(&ready);
         sys::silence_bell(wake);
         for link in links {
             sys::silence_bell(&link.end.bell);
@@ -1005,7 +1066,7 @@ mod tests {
         let end = End::accept(theirs, 1).unwrap();
         let (_, mut far) = End::joined(&mine).unwrap().unwrap();
         let mut link = Link::new(end, 5);
-        let mut socket = Socket::new(vec![UdpSocket::bind("127.0.0.1:0").unwrap()]).unwrap();
+        let mut socket = Socket::new(vec![(UdpSocket::bind("127.0.0.1:0").unwrap(), None)]).unwrap();
         let mut tunnel = Tunnel::new(StaticSecret::from([1; 32]), PublicKey::from([2; 32]), 1, "x".into());
 
         let number = |n: u64| n.to_le_bytes().to_vec();

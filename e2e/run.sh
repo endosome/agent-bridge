@@ -4,12 +4,13 @@
 #   e2e/run.sh [level1] [filter...]   offline: fake Telegram and fake tailcat
 #   e2e/run.sh tailcat-live           real tailcat between two containers
 #   e2e/run.sh telegram-live          real Telegram bots; see e2e/README.md
+#   e2e/run.sh alien-xdp              alien past the kernel, between containers
 set -eu
 cd -- "$(dirname -- "$0")/.."
 
 mode=level1
 case ${1:-} in
-    level1|tailcat-live|telegram-live) mode=$1; shift ;;
+    level1|tailcat-live|telegram-live|alien-xdp) mode=$1; shift ;;
 esac
 
 have_docker() {
@@ -56,6 +57,13 @@ case $mode in
     tailcat-live)
         have_docker || { echo "SKIPPED: live tailcat needs Docker." >&2; exit 1; }
         python3 -I -B e2e/live_tailcat.py "$@" || status=1
+        ;;
+    alien-xdp)
+        have_docker || { echo "SKIPPED: alien-xdp needs Docker." >&2; exit 1; }
+        docker build -q -t agent-bridge-e2e-telegram - < e2e/Dockerfile.telegram >/dev/null
+        CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked \
+            --manifest-path alien/Cargo.toml --target x86_64-unknown-linux-musl
+        python3 -I -B e2e/alien_xdp.py "$@" || status=1
         ;;
     telegram-live)
         python3 -I -B e2e/live_telegram.py "$@" || status=1

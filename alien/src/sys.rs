@@ -1,11 +1,11 @@
-//! The system calls, and with `ring.rs` the only place with `unsafe`.
+//! The system calls. With `ring.rs` and `xdp.rs` the only place with `unsafe`.
 
 use std::ffi::CString;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixStream;
 
-fn check(result: libc::c_int) -> io::Result<libc::c_int> {
+pub fn check(result: libc::c_int) -> io::Result<libc::c_int> {
     if result < 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -156,6 +156,17 @@ pub struct Poll {
 }
 
 pub const READ: u32 = libc::EPOLLIN as u32;
+pub const ERROR: u32 = libc::EPOLLERR as u32;
+
+/// Takes a pending error off a socket, or `epoll` would report it for ever.
+pub fn clear_error(fd: RawFd) {
+    let mut error: libc::c_int = 0;
+    let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: an int and its size.
+    unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ERROR, (&mut error as *mut libc::c_int).cast(), &mut length)
+    };
+}
 
 impl Poll {
     pub fn new() -> io::Result<Poll> {
@@ -318,6 +329,15 @@ pub fn pin_to_core(core: usize) -> io::Result<()> {
         check(libc::sched_setaffinity(0, std::mem::size_of_val(&set), &set))?;
     }
     Ok(())
+}
+
+/// Gives up every capability of this thread and of those it starts later. A
+/// program that root gave some (setcap) needs them only to open its sockets.
+pub fn drop_capabilities() {
+    let header: [u32; 2] = [0x2008_0522, 0]; // the layout's version, this thread
+    let none = [0u32; 6];
+    // SAFETY: both point to memory of the layout that the version names.
+    unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), none.as_ptr()) };
 }
 
 static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

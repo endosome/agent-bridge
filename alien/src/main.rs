@@ -20,6 +20,7 @@ mod rules;
 mod serve;
 mod side;
 mod sys;
+mod xdp;
 
 use dialect::{Books, Read};
 use frame::{Name, MARK_KEY, MAX_AGENTS};
@@ -181,7 +182,8 @@ fn side(args: Vec<String>) -> Result<i32, String> {
         &args,
         &[
             "--name", "--role", "--master", "--send-limit", "--read", "--speak", "--dialect", "--cargo-out",
-            "--cargo-in", "--room", "--udp", "--peer-key", "--hub-key", "--slang-file", "--pin-core",
+            "--cargo-in", "--room", "--udp", "--xdp", "--peer-key", "--hub-key",
+            "--slang-file", "--pin-core",
         ],
         &["--listen", "--connect", "--overhear", "--no-stdin", "--spin"],
     )?;
@@ -242,6 +244,9 @@ fn side(args: Vec<String>) -> Result<i32, String> {
     if flags.all("--udp").len() > net::PATHS {
         return Err("--udp may be given twice at most, for two paths.".into());
     }
+    if flags.all("--xdp").len() > flags.all("--udp").len() {
+        return Err("--xdp names the interface of a --udp: give one for each at most.".into());
+    }
     if listen && flags.has("--udp") != flags.has("--peer-key") {
         return Err("A hub for other machines needs both --udp ADDRESS:PORT and --peer-key NAME=alien:...".into());
     }
@@ -275,10 +280,13 @@ fn side(args: Vec<String>) -> Result<i32, String> {
     }
     let connector: side::Connector = if remote {
         let hub_key = net::public_key(flags.get("--hub-key").unwrap_or_default())?;
-        net::remote(flags.all("--udp"), hub_key)?
+        net::remote(flags.all("--udp"), flags.all("--xdp"), hub_key)?
     } else {
         Box::new(move |join: &Join| ring_connect(&directory, join))
     };
+    if flags.has("--xdp") && sys::uid() != 0 {
+        sys::drop_capabilities();
+    }
     let side = side::Side::new(options, connector).map_err(|e| e.to_string())?;
     let status = side.run();
     net::drain(); // a remote side says goodbye before the process ends
@@ -352,7 +360,10 @@ fn hub(options: side::Options, flags: &Flags, directory: &Path, pin: Option<usiz
     sequencer.keyed = keys.iter().map(|(name, _)| *name).collect();
     let door = sequencer.door();
     if flags.has("--udp") {
-        net::serve(flags.all("--udp"), keys, door.clone())?;
+        net::serve(flags.all("--udp"), flags.all("--xdp"), keys, door.clone())?;
+    }
+    if flags.has("--xdp") && sys::uid() != 0 {
+        sys::drop_capabilities();
     }
     let (stop, bell) = sequencer.stopper();
     let thread = std::thread::spawn(move || {
