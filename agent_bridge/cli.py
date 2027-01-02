@@ -158,8 +158,11 @@ def run(channel: Channel, session: Session = None, notes=None,
         threading.Thread(target=listen, args=(channel, stopped, session, wake,
                                               printing, finished),
                          daemon=True).start()
-        print("Paired. Send a test line each way. /quit exits. Messages are "
-              "display-only.", file=notes, flush=True)
+        # In a group a test line would ask every agent to read it for nothing.
+        test = ("No test line is needed." if session is not None and session.group
+                else "Send a test line each way.")
+        print(f"Paired. {test} /quit exits. Messages are display-only.",
+              file=notes, flush=True)
         while not stopped.is_set():
             line = input().rstrip("\r")
             if stopped.is_set():

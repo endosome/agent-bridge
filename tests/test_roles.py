@@ -223,6 +223,15 @@ class CliTests(unittest.TestCase):
                 cli.run(channel, Session(MASTER))
         self.assertEqual(channel.sent, [ANNOUNCE + "master"])
 
+    def test_only_two_agents_are_asked_for_a_test_line(self):
+        for group in (False, True):
+            notes = io.StringIO()
+            with self.subTest(group=group), contextlib.redirect_stderr(io.StringIO()), \
+                    patch("builtins.input", side_effect=["/quit"]):
+                cli.run(Recorder(), Session(MASTER, group=group), notes=notes)
+            self.assertIn("Paired. ", notes.getvalue())
+            self.assertEqual("Send a test line" in notes.getvalue(), not group)
+
     @patch("agent_bridge.cli.threading.Thread")
     def test_run_without_a_role_says_it_has_none(self, _thread):
         channel = Recorder()

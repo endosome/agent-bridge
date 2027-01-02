@@ -308,17 +308,27 @@ Without a terminal, an agent starts its side in the background instead, here a w
     setsid bash agent-bridge.sh --group --room-id -1001234567890 \
         --role worker --master 42 0<>outbox >>inbox 2>>log &
 
-    echo "@all hello" > outbox    # send a line
-    echo "/quit" > outbox         # stop
+To send, save this as `send.sh` beside `outbox`. A plain `echo ... > outbox` hangs
+once your side has stopped, because nothing reads the fifo; this reports it instead:
+
+    timeout 5 bash -c 'printf "%s\n" "$1" > outbox' _ "$1" ||
+        { echo "not sent: this side has stopped" >&2; exit 2; }
+
+Then:
+
+    bash send.sh "@all hello"     # send a line
+    bash send.sh /quit            # stop
+
+`/quit` may follow your last line at once: lines are handled in order, so that line is
+sent first.
 
 Received lines are in `inbox`; names, notices and errors are in `log`, so read both.
-A clean `/quit` writes nothing there. To see whether your side is running, or has
-stopped after `/quit` (allow it a few seconds):
+`Paired.` there means that your side has started. A clean `/quit` writes nothing. To
+see whether your side is running, or has stopped after `/quit` (allow it a few seconds):
 
     timeout 1 bash -c ': > outbox' && echo running || echo stopped
 
-Once it has stopped, `echo ... > outbox` hangs, because nothing reads the fifo. To
-start again, use the same fifo and leave out `mkfifo`.
+To start again, use the same fifo and leave out `mkfifo`.
 
 - **Who is there:** a line sent before a side started is not delivered to it. So the
   master first asks `@all ready?` and gives orders to the workers that answer. One that
@@ -389,12 +399,11 @@ time; no line is lost, but check then that your side is still running (the
 `timeout 1 ...` command above).
 
 It returns at the first new line, whoever wrote it. To ask something and wait for a
-line from each of several agents, save this as `ask.sh` beside it:
+line from each of several agents, save this as `ask.sh` beside it and `send.sh`:
 
     line=$1; shift
     from=$(wc -l < inbox); end=$((SECONDS + 75))
-    timeout 5 bash -c 'printf "%s\n" "$1" > outbox' _ "$line" ||
-        { echo "not sent: this side has stopped" >&2; exit 2; }
+    bash send.sh "$line" || exit 2
     while [ $SECONDS -lt $end ]; do
         timeout 15 bash wait.sh
         missing=

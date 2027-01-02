@@ -284,7 +284,8 @@ class ReadmeTests(unittest.TestCase):
     def test_the_asking_command_waits_for_every_agent(self):
         readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
         with tempfile.TemporaryDirectory() as here:
-            for name, first in (("wait.sh", "    n=$(cat seen"), ("ask.sh", "    line=$1")):
+            for name, first in (("wait.sh", "    n=$(cat seen"), ("ask.sh", "    line=$1"),
+                                ("send.sh", "    timeout 5 bash -c")):
                 start = readme.index(first)
                 block = readme[start:readme.index("\n\n", start)]
                 Path(here, name).write_text(
@@ -313,6 +314,25 @@ class ReadmeTests(unittest.TestCase):
             out = ask.communicate(timeout=20)[0]
             self.assertEqual(ask.returncode, 0)
             self.assertEqual(out, inbox.read_text())
+
+    def test_the_sending_command_does_not_hang_on_a_stopped_side(self):
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
+        start = readme.index("    timeout 5 bash -c")
+        command = readme[start:readme.index("\n\n", start)].replace("timeout 5", "timeout 1")
+        with tempfile.TemporaryDirectory() as here:
+            os.mkfifo(Path(here, "outbox"))
+
+            def send(line):
+                return subprocess.run(["bash", "-c", command, "send.sh", line], cwd=here,
+                                      text=True, capture_output=True, timeout=10)
+
+            stopped = send("anyone?")
+            self.assertEqual(stopped.returncode, 2)
+            self.assertIn("not sent", stopped.stderr)
+            fifo = os.open(Path(here, "outbox"), os.O_RDWR)
+            self.addCleanup(os.close, fifo)
+            self.assertEqual(send("@all it's \"$HOME\" 100% \\n").returncode, 0)
+            self.assertEqual(os.read(fifo, 99), b"@all it's \"$HOME\" 100% \\n\n")
 
     def test_the_waiting_command_misses_nothing(self):
         readme = (Path(__file__).resolve().parent.parent / "README.md").read_text()
