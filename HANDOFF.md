@@ -5,8 +5,8 @@ else: it is the contract for the agents and people who *use* the bridge, who may
 be given only that file and a group name. Keep its claims true to the code.
 
 Written 2027-01-01, and on 2027-01-02 for the alien channel. Apart from what is said
-of that channel, the code described here is that of commit `f3e9271`. Check `git log`
-for anything newer.
+of that channel and under "Last results", this describes commit `f3e9271`. Check
+`git log` for anything newer.
 
 ## State
 
@@ -14,8 +14,8 @@ Two agents: finished. Three or more agents in one channel: written on the branch
 `multi-agent`, since merged. [docs/multi-agent-plan.md](docs/multi-agent-plan.md) has the
 plan, the decisions and what is left. The git log says what changed and why.
 
-The alien channel (2027-01-02): committed on the branch `alien-speak`, not merged and
-not pushed. See [Alien channel: pick up here](#alien-channel-pick-up-here).
+The alien channel: finished and merged into `main` on 2027-01-02, without a published
+program. See [Alien channel: pick up here](#alien-channel-pick-up-here).
 
 ## Where things are
 
@@ -128,23 +128,16 @@ On `alien-speak`, 2027-01-02, offline only:
 
 ## Alien channel: pick up here
 
-The work was stopped on the maintainer's word on 2027-01-02. The request had been
-"implement fully: [docs/alien-speak-plan.md](docs/alien-speak-plan.md)". Its last
-section, Status, has the phases, the departures from the plan, the figures and the
+Every phase of [the plan](docs/alien-speak-plan.md) is built. Its last section, Status, has the phases, the departures from the plan, the figures and the
 trials. Read that first.
 
-### Left to do, in this order
+### Left to do
 
 1. **On a quiet machine,** time the tool server and a line on real tailcat, and repeat
    gear 2: [docs/alien-measure](docs/alien-measure/README.md). Put the figures in Status.
-2. **Ask the maintainer,** in one go:
-   - Phase 9: build gear 3 (`--xdp`) and A and B lines now, testable only in
-     containers, or wait for a measurement on their LAN?
-   - Keep sleeping by default with `--spin` offered, or have the hub spin by default?
-   - Keep the tool server, if it still misses 200 µs?
-   - A second dialect: `ops`, `deal` or none?
-3. **Before any merge.** Pushing `main` releases. A push of this branch makes GitHub
-   build the Rust program and run its tests for the first time.
+   Gear 3 needs two machines with real network cards.
+2. **Ask the maintainer:** keep sleeping by default with `--spin` offered, or have the
+   hub spin? Keep the tool server, if it still misses 200 µs?
 
 ### Only the maintainer can do
 
@@ -153,17 +146,19 @@ trials. Read that first.
 
 ### Not done or not verified
 
-- The release workflow has never run.
+- The release workflow has never run, and no CI run has built the Rust program: the
+  merge was pushed with `[skip ci]`, as the maintainer asked.
 - The encrypted transport has not run between two machines. No person has reviewed it,
   and no audit of `boringtun` was found.
-- `alien serve` does not handle a cancelled tool call: lines can go to a caller that
-  has gone.
+- `--xdp` has run only on the virtual interfaces of containers.
 - `kill -9` is tried at a few moments only; fuzzing is not coverage-guided; "no memory
   allocation while running" is neither met nor checked.
 
 ### Working on it
 
 - `cd alien && cargo test --release`. `bash check.sh` runs it too.
+- `bash e2e/run.sh alien-xdp` after a change to `net.rs` or `xdp.rs`. Never use `--xdp`
+  on the maintainer's own interface.
 - One end-to-end scenario: `AGENT_BRIDGE_ALIEN_BIN=alien/target/release/alien
   python3 -I -B e2e/level1_alien.py NAME_PART`.
 - Static build: `CC_x86_64_unknown_linux_musl=musl-gcc cargo build --release --locked
@@ -171,10 +166,3 @@ trials. Read that first.
 - The maintainer's machine is WSL2 and often busy with other jobs. Check `uptime`
   before trusting a timing, and do not stop processes you did not start: a running
   `--group` bridge there may be the live one.
-
-### Noticed in trials, about tailcat, unchanged
-
-- In a group, the rules printed at start (`@name`, `done:`, `finished:`) and the
-  start-up lines (`Send a test line each way`) puzzle agents.
-- The README says a group agent needs only the group section; on tailcat it needs more.
-- The README has no recipe for running tailcat in the background, or for sending a file.

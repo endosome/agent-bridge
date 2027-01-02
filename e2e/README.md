@@ -6,6 +6,7 @@ Real processes, started through `agent-bridge.sh`. `check.sh` does not run these
     bash e2e/run.sh level1 restart   # only scenarios whose name contains "restart"
     bash e2e/run.sh tailcat-live     # level 2: real tailcat
     bash e2e/run.sh telegram-live    # level 2: real Telegram
+    bash e2e/run.sh alien-xdp        # level 2: alien past the kernel, in containers
 
 GitHub Actions runs `check.sh` and level 1 on every push. Level 2 is run
 locally, before a release.
@@ -27,7 +28,12 @@ fails if `CI` is set.
   `level1_alien.py` runs `Shared` and `Three` on it (wrapping each typed line as
   `* =t ...`, since its lines have a grammar), the agent commands, cargo, the tool
   server, kills, a stopped side, a hostile process writing into a ring, and the
-  network transport with packets dropped. `$AGENT_BRIDGE_ALIEN_BIN` picks the build.
+  network transport with packets dropped and with one of two paths cut.
+  `$AGENT_BRIDGE_ALIEN_BIN` picks the build.
+
+`alien-xdp` needs Docker, cargo and `musl-gcc`, and about a minute and a half. It puts
+a filter on network interfaces, so it only ever does that inside containers, on
+networks without a way out. It shows that `--xdp` works, not that it is faster.
   Not covered: two real machines, a real network, and anything but x86_64.
 
 ## What the fake Telegram assumes

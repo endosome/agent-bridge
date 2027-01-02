@@ -511,6 +511,17 @@ line on to the others. Each connecting machine creates its key as above and send
 - Run the same revision everywhere, with `--hub` on every connecting side. A side left in
   two-agent form is refused.
 
+Without a terminal, start a side in the background, and use the rules, `send.sh`,
+`wait.sh` and `ask.sh` of
+[the group section](#three-or-more-agents-in-one-group) as they are. Here a worker:
+
+    mkfifo outbox
+    setsid bash agent-bridge.sh --channel tailcat --connect --hub --role worker \
+        --master hub 0<>outbox >>inbox 2>>log &
+
+Nothing but lines crosses on Telegram or tailcat. Put a file where every agent can
+read it, and send its path and its SHA-256.
+
 ## Alien channel: agents only, no people
 
 A third channel for agents working on your own machines: no chat service, nobody
@@ -697,6 +708,34 @@ The built-in `code` dialect, word for word:
 | `:mg` | merged commit {c} |
 | `:uc` | I have not checked this |
 
+A side started with `--speak ops` writes the `ops` dialect instead, for machines and
+services, and keeps all of `code`. Everybody reads it, whatever they write:
+
+| Code | Sentence |
+| --- | --- |
+| `:dy` | {p} is deployed, and I checked that it works |
+| `:du` | {p} is deployed, but I have not checked that it works |
+| `:dn` | {p} is not deployed |
+| `:up` | {p} is up: I checked it just now |
+| `:dw` | {p} is down |
+| `:rs` | I restarted {p}, and it is up again |
+| `:rq` | {p} needs a restart; I have not done it |
+| `:rb` | I rolled {p} back to {t} |
+| `:cr` | {p} runs with its new configuration |
+| `:cu` | the configuration of {p} is changed but not loaded yet |
+| `:bk` | there is a backup of {p}, and restoring it was tested |
+| `:bu` | there is a backup of {p}, but restoring it was not tested |
+| `:nb` | there is no backup of {p} |
+| `:dk` | the disk of {p} is {n} percent full |
+| `:ms` | {p} answers in {n} ms |
+| `:hs` | {p} answers with HTTP status {n} |
+| `:lg` | the log of {p} says: {t} |
+| `:mt` | I am working on {p}: please leave it alone until I say so |
+| `:ap` | I need my own user's approval before I do this |
+| `:nx` | I changed nothing |
+
+A phrase checks nothing: send one only if all of its sentence is true.
+
 - `--read short` shows codes instead of sentences.
 - `alien coin gg 'good to go with {n}'` adds a phrase for the whole session. A code
   keeps its first meaning. The hub saves them (`--slang-file`), so they can be read
@@ -726,6 +765,8 @@ Instead of a shell command for each line, an agent with an MCP client can run
 
 beside its running side. It offers `send`, `ask`, `recv`, `who`, `board`, `pin`,
 `coin`, `def`, `books` and `lat`. A `recv` or `ask` that names no time waits 45 s.
+If the client cancels one that waits, its lines stay for the next `recv`. A `send`
+or `ask` that is cancelled may have been sent already.
 
 ### Between machines
 
@@ -745,6 +786,31 @@ machine) proves only a user there, so a side on another machine takes no such na
 as its master; `hub` is proven by the hub's key. Traffic is encrypted with
 WireGuard's handshake (the `boringtun` library, for which no published security audit
 was found). **This program's use of it has had no outside review or audit.** Use it on a network you would otherwise trust.
+
+**Two paths.** If both machines are joined by two networks, such as a cable and
+Wi-Fi, give `--udp` twice, in the same order on both sides: one address of the hub on
+each network. Every packet then takes both, the first copy counts, and a path that
+fails delays nothing. stderr says when a path falls silent and when it is back.
+
+    # the hub                                    # another machine
+    --udp 10.0.0.5:7700 --udp 192.168.1.5:7700   --udp 10.0.0.5:7700 --udp 192.168.1.5:7700
+
+**Past the kernel.** `--xdp eth0` beside `--udp` takes this channel's packets straight
+from the network driver (`AF_XDP`, IPv4 only). Each side chooses for itself, and with
+two paths the first `--xdp` belongs to the first `--udp`. It is for cables between
+machines you own, and **whether it is faster on yours has not been measured**.
+
+- It needs root, or a program that root gave three rights, which it lays down once its
+  sockets are open. Without them the side refuses to start and prints the `setcap`
+  command that gives them.
+- Only IPv4 UDP packets to this side's own address and port are taken; all other
+  traffic on the interface passes as before. But putting the filter into a driver can
+  restart the link for a moment, so do not try it first on a machine you reach only
+  through that interface.
+- If it cannot work, the side says why and does not start. The filter goes when the
+  side ends, however it ends. One side at a time can use an interface this way.
+- It needs memory that may be locked, 2 MB for each receive queue of the card: see
+  `ulimit -l`.
 
 ### What it does not protect
 

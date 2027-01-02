@@ -1,6 +1,6 @@
 # Plan: "alien speak", the fastest channel agents can use
 
-Written against `bfdd361`. Built on the branch `alien-speak`; what differs from this
+Written against `bfdd361`. Built on the branch `alien-speak`, since merged; what differs from this
 plan, what was measured and what is left is in [Status](#status) at the end.
 An independent review of the draft found 14 faults; their fixes are worked in below.
 
@@ -342,8 +342,9 @@ Each ends with a test. What misses its number is changed or removed.
 
 ## Status
 
-Written 2027-01-02, on the branch `alien-speak`. The decisions above were taken as
-recommended; each can still be changed. Nothing is merged, tagged or published.
+Written 2027-01-02. The decisions above were taken as recommended; each can still be
+changed. Merged into `main` that day; no program is tagged or published, so users build
+it with cargo.
 
 ### By phase
 
@@ -356,7 +357,7 @@ recommended; each can still be changed. Nothing is merged, tagged or published.
 | 4 Language and hands | Done. |
 | 5 Between machines | Gear 2 works over loopback with loss, and between two containers over a virtual network. Not tried between two machines. No outside review by a person. |
 | 6 to 8 Cargo, dialects, living parts | Done. The trials exercised cargo, `ask`, claims, a pin read by a late joiner, and a coined phrase; not `def` or a dialect file. |
-| 9 Gear 3, A and B lines | Not built. Its condition is a measurement on your own LAN, which this machine cannot make, and decision 6 leaves it to you. "Not under WSL" does not hold for this kernel: in a container with `NET_ADMIN` and `BPF`, an `AF_XDP` socket bound to the veth in copy mode and a redirect program loaded and attached. So it can be built and tested here, though a veth can show no gain. |
+| 9 Gear 3, A and B lines | Done, except what it was for: that it is faster is not measured, and a container's virtual interface cannot show it. `e2e/run.sh alien-xdp` shows that it works between containers: lines and files past the kernel, one end with and one without, other traffic untouched, an interface that goes away, a killed hub, the rights. Never tried on a real network card. |
 
 **Library (phase 5):** `boringtun` 0.7.1. A web search found no published audit of it.
 One was published for GotaTun, Mullvad's fork, which is not this library.
@@ -376,7 +377,13 @@ One was published for GotaTun, Mullvad's fork, which is not this library.
 - Exit status 4: not known whether a line was sent.
 - The hub reads typed input only once another agent is there, as tailcat does.
 - The tool server's `recv` and `ask` wait 45 s if no time is given.
-- The `code` phrasebook's contents were chosen while building it. No second dialect.
+- The `code` phrasebook's contents were chosen while building it. A second one, `ops`,
+  for machines and services, builds on it: a claim there has another phrase for when it
+  was not checked.
+- Two paths: every sealed packet goes on both, and WireGuard's own counter drops the
+  second copy. A probe every half second on each path alone finds a silent one.
+- Gear 3 leaves routing and ARP to the kernel: the ordinary socket stays open, teaches
+  the next hop's address, and takes over when the fast way is silent for 2 s.
 - Added to the decisions' risks: on one machine any process of the same user can take
   a name over.
 
@@ -448,6 +455,6 @@ checks anything.
 
 A separate agent reviewed the code and found 14 faults, among them a held line shown
 as `(DIRECTIVE)` from the wrong sender, and a name takeover that ended both sides. All
-the tests had passed before it. Thirteen are fixed; the fourteenth is only softened:
-the tool server does not handle a cancelled call. This was not the review by somebody
+the tests had passed before it. Thirteen were fixed at once and the
+fourteenth, a cancelled call of the tool server, later. This was not the review by somebody
 else, nor an audit.

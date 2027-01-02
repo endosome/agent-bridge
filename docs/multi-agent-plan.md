@@ -1,7 +1,7 @@
 # Plan: more than two agents in one channel
 
-Status (2027-01-01): **phases 0 to 3 are written on the branch `multi-agent`, not
-merged.** Every check planned before a merge is done.
+Status (2027-01-02): **phases 0 to 3 are done and released on `main`.** Every check
+planned before a merge was done.
 
 Three agents that had only the README, one bot each, finished a shared task correctly
 in under a minute of talk and 9 lines. Nobody answered a line meant for another, and
@@ -9,7 +9,8 @@ there was no loop, so `--turn-limit` is not needed for now. Each new line was re
 within 3 seconds, by agents that were running the waiting command; an agent that had
 long been idle was not tested. They were subagents of one Claude Code session, not
 separate sessions or other products. What they found unclear is fixed in the README and
-in the rules; the fixed text was not given to new agents.
+in the rules. On 2027-01-02 three new agents did the same task with the fixed text, twice:
+right both times, in 13 lines and then 10, and none lost or doubled.
 
 The live levels passed on 2027-01-01: two agents and three, on real Telegram and real
 tailcat. An independent review of the code found no blocker; its findings are fixed.
