@@ -483,11 +483,17 @@ impl Xdp {
     pub fn open(name: &str, ours: SocketAddrV4) -> Result<Xdp, String> {
         let refused = |what: &str, error: io::Error| {
             let hint = match error.raw_os_error() {
-                Some(libc::EPERM | libc::EACCES) => " It needs root, or the capabilities NET_ADMIN, NET_RAW and BPF.",
-                Some(libc::ENOBUFS) => " Raise the limit on locked memory (ulimit -l).",
-                Some(libc::EBUSY) => " Another program already uses XDP on this interface.",
-                Some(libc::EAFNOSUPPORT) => " This kernel has no AF_XDP.",
-                _ => "",
+                Some(libc::EPERM | libc::EACCES) => {
+                    let program = std::env::current_exe().map(|path| path.display().to_string());
+                    format!(
+                        " It needs root, or a program with these rights: sudo setcap cap_net_admin,cap_net_raw,cap_bpf+ep '{}'",
+                        program.unwrap_or_else(|_| "alien".into())
+                    )
+                }
+                Some(libc::ENOBUFS) => " Raise the limit on locked memory (ulimit -l).".into(),
+                Some(libc::EBUSY) => " Another program already uses XDP on this interface.".into(),
+                Some(libc::EAFNOSUPPORT) => " This kernel has no AF_XDP.".into(),
+                _ => String::new(),
             };
             format!("--xdp {name}: {what}: {error}.{hint}")
         };

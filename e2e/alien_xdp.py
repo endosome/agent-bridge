@@ -216,7 +216,7 @@ class Xdp(unittest.TestCase):
                 text = self.start("hub", "--listen", "--udp 0.0.0.0:7700",
                                   f"--xdp {self.interface('hub')}", f"--peer-key rem={self.key['rem']}")
                 self.assertIn("ENDED", text)
-                self.assertIn("It needs root, or the capabilities", text)
+                self.assertIn("It needs root, or a program with these rights: sudo setcap", text)
                 self.doCleanups()
                 self.setUp()
         self.boxes()
@@ -224,6 +224,43 @@ class Xdp(unittest.TestCase):
                           f"--peer-key rem={self.key['rem']}")
         self.assertIn("nope0", text)
         self.assertIn("ENDED", text)
+
+    def test_a_user_whose_program_root_gave_the_rights(self):
+        self.boxes(hub=(*CAPS, "SETFCAP"))
+        hub, user = self.box("hub"), ("-u", "1234", "-e", "AGENT_BRIDGE_ALIEN_DIR=/tmp/u",
+                                      "-e", "AGENT_BRIDGE_ALIEN_KEY=/tmp/u.key")
+        docker("exec", "-i", *user, hub, "sh", "-c", "umask 077; cat > /tmp/u.key",
+               input=(self.tmp / "hub" / "key").read_text())
+        udp = f"--udp {self.address('hub')}:7700"
+        side = (f"/tmp/alien side --listen --name hub --role master --no-stdin {udp} "
+                f"--xdp {self.interface('hub')} --peer-key rem={self.key['rem']}")
+        self.sh("hub", "cp", "/alien", "/tmp/alien")
+        plain = docker("exec", *user, hub, "sh", "-c", side, check=False)
+        self.assertNotEqual(plain.returncode, 0)
+        self.assertIn("sudo setcap cap_net_admin,cap_net_raw,cap_bpf+ep '/tmp/alien'", plain.stderr)
+        # What that command does; the image has no setcap.
+        self.sh("hub", "python3", "-c", "import os, struct; os.setxattr('/tmp/alien', "
+                "'security.capability', struct.pack('<5I', 0x02000001, 1 << 12 | 1 << 13, 0, 1 << 7, 0))")
+        docker("exec", "-d", *user, hub, "sh", "-c",
+               f"echo $$ > /tmp/u.pid; exec {side} > /dev/null 2> /tmp/u.err")
+        end = time.monotonic() + 20
+        while "Commands:" not in (text := self.sh("hub", "cat", "/tmp/u.err", check=False).stdout):
+            self.assertLess(time.monotonic(), end, text)
+            time.sleep(0.2)
+        self.assertIn("go past the kernel", text)
+        # Laid down again, in every thread.
+        rights = self.sh("hub", "sh", "-c", "cat /proc/$(cat /tmp/u.pid)/task/*/status").stdout
+        rights = [line.split()[1] for line in rights.splitlines()
+                  if line.startswith(("CapEff:", "CapPrm:"))]
+        self.assertGreaterEqual(len(rights), 4)
+        self.assertEqual({int(right, 16) for right in rights}, {0})
+        self.start("rem", "--connect", "--role worker", "--master hub", udp,
+                   f"--hub-key {self.key['hub']}")
+        run = lambda *args: docker("exec", *user, hub, "/tmp/alien", *args).stdout
+        run("send", "rem !u do it")
+        self.assertIn("[hub] (DIRECTIVE) !u do it", self.alien("rem", "recv", "--timeout", "10"))
+        self.alien("rem", "send", "hub +u done")
+        self.assertIn("[rem] (suggestion) +u done", run("recv", "--timeout", "10"))
 
     def test_two_paths_and_an_interface_that_goes_away(self):
         self.boxes(networks=2)

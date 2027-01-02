@@ -229,12 +229,27 @@ impl Poll {
     }
 }
 
-/// Returns when `fd` has something to read, or has ended, without sleeping.
-pub fn spin_until_readable(fd: RawFd) {
-    let mut watched = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-    // SAFETY: one record, and no wait.
-    while unsafe { libc::poll(&mut watched, 1, 0) } == 0 {
+/// Waits for any of these descriptors, each with what to look for, and gives back
+/// what was found on each. Errors and hang-ups are always looked for.
+pub fn wait_for(watched: &[(RawFd, i16)], spin: bool) -> Vec<i16> {
+    let mut list: Vec<libc::pollfd> =
+        watched.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
+    // SAFETY: the list holds this many records.
+    while unsafe { libc::poll(list.as_mut_ptr(), list.len() as libc::nfds_t, if spin { 0 } else { -1 }) } <= 0 {
         std::hint::spin_loop();
+    }
+    list.iter().map(|one| one.revents).collect()
+}
+
+/// Reads what there is, without a buffer that would hide some of it from `wait_for`.
+/// Zero: it has ended.
+pub fn read_some(fd: RawFd, buffer: &mut [u8]) -> usize {
+    loop {
+        // SAFETY: the pointer and length describe the buffer.
+        let got = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if got >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return got.max(0) as usize;
+        }
     }
 }
 
@@ -331,13 +346,20 @@ pub fn pin_to_core(core: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// Gives up every capability of this thread and of those it starts later. A
-/// program that root gave some (setcap) needs them only to open its sockets.
-pub fn drop_capabilities() {
+/// Gives up every capability of this thread and of those it starts later; root
+/// keeps its own. A program that root gave some (setcap) needs them only to open its
+/// sockets. Other threads keep theirs, so each that is already running calls this too.
+pub fn drop_capabilities() -> io::Result<()> {
+    if uid() == 0 {
+        return Ok(());
+    }
     let header: [u32; 2] = [0x2008_0522, 0]; // the layout's version, this thread
     let none = [0u32; 6];
     // SAFETY: both point to memory of the layout that the version names.
-    unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), none.as_ptr()) };
+    if unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), none.as_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

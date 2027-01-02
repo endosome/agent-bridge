@@ -38,6 +38,10 @@ pub enum Note {
 pub fn writer(slang: Option<PathBuf>) -> Sender<Note> {
     let (send, receive) = std::sync::mpsc::channel::<Note>();
     std::thread::spawn(move || {
+        if let Err(error) = crate::sys::drop_capabilities() {
+            eprintln!("Cannot lay down this program's rights: {error}.");
+            std::process::exit(1);
+        }
         for note in receive {
             match note {
                 Note::Say(text) => {

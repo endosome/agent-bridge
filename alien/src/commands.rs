@@ -53,15 +53,23 @@ impl Target {
 }
 
 /// One request and its answer on an open connection.
-pub fn exchange(stream: &mut UnixStream, request: &Value, spin: bool) -> Result<Value, String> {
-    let gone = |_| "The side stopped.".to_string();
-    stream.write_all(format!("{request}\n").as_bytes()).map_err(gone)?;
+pub fn exchange(stream: &mut UnixStream, request: &Value) -> Result<Value, String> {
+    ask(stream, request)?;
+    answer(stream)
+}
+
+fn gone<E>(_: E) -> String {
+    "The side stopped.".into()
+}
+
+pub fn ask(stream: &mut UnixStream, request: &Value) -> Result<(), String> {
+    stream.write_all(format!("{request}\n").as_bytes()).map_err(gone)
+}
+
+pub fn answer(stream: &mut UnixStream) -> Result<Value, String> {
     let mut answer = String::new();
-    if spin {
-        crate::sys::spin_until_readable(std::os::fd::AsRawFd::as_raw_fd(stream));
-    }
     BufReader::new(stream).read_line(&mut answer).map_err(gone)?;
-    serde_json::from_str(&answer).map_err(|_| "The side stopped.".to_string())
+    serde_json::from_str(&answer).map_err(gone)
 }
 
 fn seconds(flags: &Flags) -> Result<Option<u64>, String> {
@@ -135,7 +143,7 @@ pub fn run(command: &str, args: Vec<String>) -> Result<i32, String> {
         _ => return Err(format!("Unknown command {command}. Try alien help.")),
     };
     let mut stream = Target::from(&flags).connect()?;
-    let answer = match exchange(&mut stream, &request, false) {
+    let answer = match exchange(&mut stream, &request) {
         Ok(answer) => answer,
         // The side may have sent it before it went.
         Err(why) if matches!(command, "send" | "ask" | "pin" | "coin") => {

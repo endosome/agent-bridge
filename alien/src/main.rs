@@ -284,9 +284,6 @@ fn side(args: Vec<String>) -> Result<i32, String> {
     } else {
         Box::new(move |join: &Join| ring_connect(&directory, join))
     };
-    if flags.has("--xdp") && sys::uid() != 0 {
-        sys::drop_capabilities();
-    }
     let side = side::Side::new(options, connector).map_err(|e| e.to_string())?;
     let status = side.run();
     net::drain(); // a remote side says goodbye before the process ends
@@ -361,9 +358,6 @@ fn hub(options: side::Options, flags: &Flags, directory: &Path, pin: Option<usiz
     let door = sequencer.door();
     if flags.has("--udp") {
         net::serve(flags.all("--udp"), flags.all("--xdp"), keys, door.clone())?;
-    }
-    if flags.has("--xdp") && sys::uid() != 0 {
-        sys::drop_capabilities();
     }
     let (stop, bell) = sequencer.stopper();
     let thread = std::thread::spawn(move || {

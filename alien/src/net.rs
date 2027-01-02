@@ -682,6 +682,8 @@ pub fn serve(addresses: &[String], interfaces: &[String], keys: Vec<(Name, [u8; 
     }
     eprintln!("Their side: {theirs}--hub-key alien:{}", hex(public.as_bytes()));
     let mut socket = Socket::new(sockets).map_err(|e| e.to_string())?;
+    // Before the thread that reads what strangers send.
+    sys::drop_capabilities().map_err(|e| format!("Cannot lay down this program's rights: {e}."))?;
     let mut remotes: Vec<Remote> = keys
         .into_iter()
         .enumerate()
@@ -897,6 +899,7 @@ pub fn remote(addresses: &[String], interfaces: &[String], hub_key: [u8; 32]) ->
         tunnel.routes[path] = Some(Route { path, address: target, hop: None });
     }
     let socket = Socket::new(sockets).map_err(|e| e.to_string())?;
+    sys::drop_capabilities().map_err(|e| format!("Cannot lay down this program's rights: {e}."))?;
     let (send, receive) = std::sync::mpsc::channel::<Ask>();
     let wake = Arc::new(sys::eventfd().map_err(|e| e.to_string())?);
     {
