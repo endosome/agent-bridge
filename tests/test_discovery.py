@@ -3,6 +3,8 @@
 A value may only be derived from fields Telegram sets on a message from a
 sender already trusted by numeric id. Text and titles never choose the room.
 """
+import contextlib
+import io
 import time
 import unittest
 from unittest.mock import Mock, patch
@@ -20,6 +22,27 @@ def msg(text="/msg@LocalBot hello", sender=42, username="RemoteBot", is_bot=True
     return {"text": text, "date": int(time.time()) if date is None else date,
             "chat": {"type": "group", "title": title, "id": room},
             "from": {"is_bot": is_bot, "id": sender, "username": username}}
+
+
+class MarginTests(unittest.TestCase):
+    def test_only_a_side_given_both_values_uses_the_short_margin(self):
+        for room, peer, margin, learns in (
+                ("-10", "RemoteBot", telegram.PINNED_SKEW, None),
+                (None, "RemoteBot", SKEW, "to learn the group id."),
+                ("-10", None, SKEW, "to learn its username."),
+                (" ", None, SKEW, "to learn the group id and its username.")):
+            with self.subTest(room=room, peer=peer), \
+                    patch.object(telegram, "BotAPI", return_value=Mock(clock_offset=0.0)), \
+                    patch.object(telegram, "verified", return_value=ME), \
+                    patch.object(telegram, "updates",
+                                 return_value=iter([msg(room=-10)])) as updates, \
+                    contextlib.redirect_stderr(io.StringIO()) as err:
+                channel = connect(room, peer, "42", TOKEN)
+                self.assertEqual(updates.call_args.kwargs["margin"], margin)
+                self.assertEqual(channel.binding, Binding("-10", "42"))
+                self.assertEqual(channel.peer, "RemoteBot")
+                (self.assertIn(learns, err.getvalue()) if learns
+                 else self.assertEqual(err.getvalue(), ""))
 
 
 class AdoptTests(unittest.TestCase):

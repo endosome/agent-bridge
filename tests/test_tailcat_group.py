@@ -108,7 +108,40 @@ class HubTests(Case):
     def test_heartbeats_alone_do_not_keep_a_silent_side_waiting_for_ever(self):
         with mock.patch.object(tailcat, "SILENCE", 0.2):
             sock = self.join(self.hub(), "b", b"\n")
+            end = time.monotonic() + 3
+            with self.assertRaises(OSError):        # cut off while still beating
+                while time.monotonic() < end:
+                    sock.sendall(b"\n")
+                    time.sleep(0.02)
+
+    def test_a_peer_that_keeps_beating_stays(self):
+        # The time allowed for the hello must not go on running after it.
+        with mock.patch.object(tailcat, "SILENCE", 1.5):
+            hub = self.hub()
+            sock = self.joined(hub, "b")
+            link = hub._links["b"]
+            for _ in range(40):
+                sock.sendall(b"\n")
+                time.sleep(0.05)
+            self.assertIs(hub._links.get("b"), link)
+
+    def test_a_peer_that_goes_silent_is_dropped(self):
+        with mock.patch.object(tailcat, "SILENCE", 1.0):
+            hub = self.hub()
+            sock = self.joined(hub, "b")
             self.assertEqual(sock.recv(10), b"")
+            until(lambda: not hub.connected.is_set())
+            with self.assertRaises(NotConnected):
+                hub.send("x")
+
+    def test_control_frames_and_empty_lines_are_not_lines(self):
+        hub = self.hub()
+        b, c = self.joined(hub, "b"), self.joined(hub, "c")
+        b.sendall(b"\tcontrol\nb\t\nno tab\nc\t!role master\n")
+        # The last one claims to be c: it still counts as b's.
+        self.assertEqual(self.read(c), ["b\t!role master"])
+        self.assertEqual(self.inbox(hub), Message("tailcat", "b", "!role master"))
+        self.assertTrue(hub._inbox.empty())
 
     def test_another_version_is_told_and_refused(self):
         sock = self.join(self.hub(), "b", b"!role none ack\n\thello 2\n")
@@ -202,6 +235,7 @@ class HubTests(Case):
                     break
             else:
                 self.fail("the slow peer was never dropped")
+            self.assertEqual(list(hub._links), ["c"])
             hub.send("still here")
             self.assertEqual(self.read(c)[-1], "hub\tstill here")
 
@@ -210,6 +244,8 @@ class HubTests(Case):
         b, c = self.joined(hub, "b"), self.joined(hub, "c")
         b.sendall(b"b\t" + b"x" * (LIMIT + 1) + b"\nb\tnext\n")
         self.assertEqual(self.read(c), ["b\tnext"])
+        b.sendall(b"b\t" + "\U0001F600".encode() * LIMIT + b"\n")       # exactly the limit
+        self.assertEqual(self.read(c), ["b\t" + "\U0001F600" * LIMIT])
         for text in ("x" * (LIMIT + 1), "two\nlines"):
             with self.assertRaisesRegex(BridgeError, "one line"):
                 hub.send(text)
@@ -219,13 +255,36 @@ class HubTests(Case):
         b = self.joined(hub, "b")
         for number in range(50):
             hub.send(str(number))
-        hub.close()
+        with mock.patch.object(tailcat, "DRAIN", 2.0):      # the writer may be slow
+            hub.close()
         self.assertEqual(self.read(b, 50)[-1], "hub\t49")
 
     def test_the_last_peer_leaving_clears_connected(self):
         hub = self.hub()
-        self.joined(hub, "b").close()
+        b, c = self.joined(hub, "b"), self.joined(hub, "c")
+        b.close()
+        until(lambda: "b" not in hub._links)
+        self.assertTrue(hub.connected.is_set())
+        c.close()
         until(lambda: not hub.connected.is_set())
+
+    def test_closing_cuts_every_peer_off(self):
+        hub = self.hub()
+        peers = [self.joined(hub, name) for name in "bc"]
+        hub.close()
+        self.assertEqual([peer.recv(10) for peer in peers], [b"", b""])
+
+    def test_a_reader_that_never_returns_does_not_hold_the_exit(self):
+        with mock.patch.object(tailcat, "BACKLOG", 1):
+            hub = self.hub()
+            b = self.joined(hub, "b")
+        b.sendall(b"b\t1\nb\t2\n")
+        until(hub._inbox.full)
+        serving = [t for t in threading.enumerate() if t._target == hub.attach]
+        hub.close()
+        for thread in serving:
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
 
 
 class SpokeTests(Case):
@@ -275,6 +334,24 @@ class SpokeTests(Case):
         self.attach(spoke, "\tversion 2")
         until(lambda: spoke.error)
         self.assertIn("another version", str(spoke.error))
+
+    def test_a_hub_that_goes_silent_is_dropped(self):
+        with mock.patch.object(tailcat, "SILENCE", 1.0):
+            spoke = self.spoke()
+            self.attach(spoke, "\twelcome 1 b hub")
+            until(lambda: spoke._met and not spoke.connected.is_set())
+            with self.assertRaises(NotConnected):
+                spoke.send("x")
+        self.assertIsNone(spoke.error)
+
+    def test_a_new_name_from_the_hub_is_reported(self):
+        spoke = self.spoke()
+        self.attach(spoke, "\twelcome 1 b hub").close()
+        until(lambda: spoke._met and not spoke.connected.is_set())
+        self.assertEqual(self.err.getvalue(), "")
+        self.attach(spoke, "\twelcome 1 c hub")
+        until(spoke.connected.is_set)
+        self.assertEqual(self.err.getvalue(), "The hub now calls this side c.\n")
 
     def test_silence_is_not_an_error(self):
         spoke = self.spoke()
@@ -366,6 +443,36 @@ class ArgumentTests(Case):
     def test_hub_belongs_to_connect(self):
         with self.assertRaises(SystemExit):
             self.main("--listen", "--hub", "--peer-key", KEY["b"])
+        self.assertIn("--hub belongs to", self.err.getvalue())
+
+    def test_one_named_key_makes_a_hub_and_a_bare_one_does_not(self):
+        _, hub, _, run = self.main("--listen", "--peer-key", f"b={KEY['b']}")
+        hub.assert_called_once_with({"b": KEY["b"]})
+        self.assertTrue(run.call_args.args[1].group)
+        with mock.patch.object(tailcat, "listen") as listen:
+            _, hub, _, run = self.main("--listen", "--peer-key", KEY["b"])
+        hub.assert_not_called()
+        listen.assert_called_once_with(KEY["b"])
+        self.assertFalse(run.call_args.args[1].group)
+
+    def test_a_key_without_a_name_in_a_group_is_explained(self):
+        status, *_ = self.main("--listen", "--peer-key", f"b={KEY['b']}",
+                               "--peer-key", KEY["c"])
+        self.assertEqual(status, 1)
+        self.assertIn("needs a name", self.err.getvalue())
+
+    def test_the_environment_names_the_master(self):
+        _, _, _, run = self.main("--connect", "--hub", "--role", "worker",
+                                 AGENT_BRIDGE_MASTER="c")
+        self.assertEqual(run.call_args.args[1].master, "c")
+
+    def test_a_hub_that_cannot_run_tailcat_leaves_nothing_behind(self):
+        with tempfile.TemporaryDirectory() as here, \
+                mock.patch.object(tempfile, "tempdir", here), \
+                mock.patch.object(tailcat, "binary", return_value="/nowhere/tailcat"):
+            with self.assertRaisesRegex(BridgeError, "Cannot run tailcat"):
+                tailcat.listen_hub({"b": KEY["b"]})
+            self.assertEqual(os.listdir(here), [])
 
 
 if __name__ == "__main__":

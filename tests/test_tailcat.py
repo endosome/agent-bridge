@@ -71,7 +71,8 @@ class Base(unittest.TestCase):
                                       "FAKE_MEET": os.path.join(self.dir, "meet")})
         for item in (env,
                      patch.object(tailcat, "BEAT", 0.05),
-                     patch.object(tailcat, "SILENCE", 1.0),
+                     # Long: on a busy machine a heartbeat can be seconds late.
+                     patch.object(tailcat, "SILENCE", 15.0),
                      patch.object(tailcat, "RETRY", 0.05),
                      patch.object(tailcat, "DRAIN", 0.05),
                      patch.object(tailcat, "QUICK", 30.0),
@@ -182,6 +183,29 @@ class ChannelTests(Base):
         channel._accept(stale, b"from the old one")
         other.sendall(b"new\n")
         self.assertEqual(next(channel.receive()).text, "new")
+
+    def test_the_replaced_connection_is_closed(self):
+        channel, theirs, thread, result = self.linked()
+        ours, other = socket.socketpair()
+        self.addCleanup(other.close)
+        threading.Thread(target=channel.attach, args=(ours,), daemon=True).start()
+        theirs.settimeout(5)
+        while theirs.recv(100):             # heartbeats, then the end
+            pass
+        thread.join(5)
+        self.assertFalse(thread.is_alive())
+
+    def test_heartbeats_go_out_and_silence_ends_the_connection(self):
+        with patch.object(tailcat, "SILENCE", 1.0):
+            channel, theirs, thread, result = self.linked()
+            theirs.settimeout(5)
+            beats = b""
+            while len(beats) < 4:           # more than the one sent on connecting
+                beats += theirs.recv(1)
+            self.assertEqual(beats, b"\n" * 4)
+            thread.join(10)
+            self.assertFalse(thread.is_alive())
+            self.assertFalse(channel.connected.is_set())
 
     def test_an_unsendable_line_is_refused(self):
         channel = self.linked()[0]

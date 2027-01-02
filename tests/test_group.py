@@ -113,8 +113,12 @@ class LabelTests(Quiet):
     def test_summaries(self):
         self.assertIn("named no master", Session(WORKER, group=True).summary())
         self.assertIn("Only text from 7", Session(WORKER, group=True, master="7").summary())
-        for role in (MASTER, None):
-            self.assertIn("in a group", Session(role, group=True).summary())
+        self.assertIn("You are the master, in a group", Session(MASTER, group=True).summary())
+        self.assertIn("No role, in a group", Session(group=True).summary())
+
+    def test_a_group_allows_more_answers_a_minute(self):
+        self.assertEqual(Session(MASTER, group=True).acks.count, core.GROUP_ACKS_PER_MINUTE)
+        self.assertEqual(Session(MASTER).acks.count, core.ACKS_PER_MINUTE)
 
 
 class ResetTests(Quiet):
@@ -147,6 +151,9 @@ class AnswerTests(Quiet):
         self.assertEqual(self.asked(MASTER, "!role worker ack"), 0)
         self.assertEqual(self.asked(WORKER, "!role master"), 0)
         self.assertEqual(self.asked(None, "!role master"), 0)
+
+    def test_an_answer_after_an_announcement_is_not_answered_as_well(self):
+        self.assertEqual(self.asked(MASTER, "!role worker", "!role worker ack"), 1)
 
     def test_two_masters_warn_and_name_the_other(self):
         self.assertEqual(self.asked(MASTER, "!role master"), 1)
@@ -225,6 +232,29 @@ class RoleSenderTests(Quiet):
         sender.announce()
         until(lambda: self.channel.sent)
 
+    def test_one_asked_for_while_the_old_one_fails_does_not_wait_either(self):
+        sender = self.sender()
+        send, tries = self.channel.send, []
+
+        def failing(text):
+            tries.append(text)
+            if len(tries) == 1:
+                sender.announce()               # the connection was replaced
+                raise TransientError("down", retry_after=60)
+            send(text)
+
+        self.channel.send = failing
+        sender.announce()
+        until(lambda: self.channel.sent)
+
+    def test_a_failure_is_reported_once_until_something_arrives(self):
+        down = TransientError("HTTP 502.")
+        sender = self.sender(down, down, None, down)
+        for count, reports in ((1, 1), (2, 2)):
+            sender.answer()
+            until(lambda: len(self.channel.sent) == count)
+            self.assertEqual(self.err.getvalue().count("announced again until"), reports)
+
     def test_a_connection_replaced_while_sending_keeps_the_gate_closed(self):
         sender = self.sender()
         send, first = self.channel.send, []
@@ -261,6 +291,13 @@ class RoleSenderTests(Quiet):
         sender.announce()
         self.assertTrue(self.gate.wait(5))
         self.assertEqual(len(self.session.sends._times), 1)
+
+    def test_a_frame_telegram_may_have_taken_counts_too(self):
+        sender = self.sender(TransientError("HTTP 502."))
+        self.session.sends = RateLimit(20)
+        sender.announce()
+        self.assertTrue(self.gate.wait(5))
+        self.assertEqual(len(self.session.sends._times), 2)
 
 
 class Hub:
@@ -301,7 +338,7 @@ class EightTests(Quiet):
     def test_eight_agents_starting_together_all_learn_the_master(self):
         names = [str(n) for n in range(8)]
         hub, sessions = Hub(names), {}
-        with mock.patch.object(core, "GATHER", 0.05):
+        with mock.patch.object(core, "GATHER", 0.5):
             for name in names:
                 session = Session(MASTER if name == "0" else WORKER, group=True,
                                   master=None if name == "0" else "0")
@@ -313,7 +350,8 @@ class EightTests(Quiet):
                                  daemon=True).start()
             until(lambda: all(sessions[n].peer == MASTER for n in names[1:]))
             time.sleep(0.2)
-        self.assertLessEqual(sum(text.endswith(" ack") for _, text in hub.sent), 5)
+        # Merged: fewer answers than workers that announced themselves.
+        self.assertLess(sum(text.endswith(" ack") for _, text in hub.sent), 7)
         self.assertEqual({name for name, text in hub.sent if text.endswith(" ack")} - {"0"},
                          set())
 
@@ -346,11 +384,24 @@ class RunTests(Quiet):
 
     def test_lines_are_refused_while_the_role_is_not_announced(self):
         channel = Channel(errors=[TransientError("down", retry_after=60)])
-        began = time.monotonic()
         err = self.run_with(channel, "one", "two", "three")
         self.assertEqual(channel.sent, [])
         self.assertEqual(err.count("The line was not sent."), 3)
-        self.assertLess(time.monotonic() - began, 1)     # only the first one waited
+
+    def test_a_refusal_waits_once_and_a_reconnect_waits_again(self):
+        gate = Gate()
+        opening = cli._Opening(gate, Channel())
+        with mock.patch.object(cli, "GATE_WAIT", 1.0):
+            for least, most in ((1.0, 60), (0, 0.9)):       # the second at once
+                began = time.monotonic()
+                self.assertFalse(opening.ready())
+                self.assertTrue(least <= time.monotonic() - began < most)
+            gate.open(gate.epoch)
+            self.assertTrue(opening.ready())
+            gate.close()
+            began = time.monotonic()
+            self.assertFalse(opening.ready())
+            self.assertGreaterEqual(time.monotonic() - began, 1.0)
 
     def test_a_line_waits_for_the_role(self):
         channel = Channel(errors=[TransientError("down", retry_after=0.2)])

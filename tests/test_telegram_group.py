@@ -3,6 +3,7 @@ import contextlib
 import io
 import os
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -136,6 +137,49 @@ class ConnectTests(GroupCase):
                 telegram.checked_master("7", master)
 
 
+class SetupTests(GroupCase):
+    def test_the_wizard_ends_with_the_confirmed_group(self):
+        api = Mock(clock_offset=0.0)
+        api.call.side_effect = lambda method, **_: (
+            {"id": 7, "username": "MyBot", "can_read_all_group_messages": True}
+            if method == "getMe" else {"url": ""})
+        for title, token, prompts in ((None, None, 1), ("Infra", TOKEN, 0)):
+            with self.subTest(title=title), \
+                    patch.object(telegram, "BotAPI", return_value=api) as made, \
+                    patch.object(telegram, "getpass", return_value=f" {TOKEN} "), \
+                    patch.object(telegram, "pair", return_value="-5") as pair, \
+                    patch("builtins.input", return_value=" Infra ") as ask, \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                channel = telegram.setup_group(title, token)
+                self.assertEqual(ask.call_count, prompts)
+                made.assert_called_once_with(TOKEN)
+                self.assertEqual(pair.call_args.args[1:], ("Infra", "MyBot"))
+                self.assertEqual(channel.binding, Binding("-5", None))
+                self.assertIn("remove it and add it again", out.getvalue())
+
+    def test_an_empty_title_stops_before_the_token(self):
+        with patch("builtins.input", return_value=" "), \
+                patch.object(telegram, "getpass") as secret, \
+                contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(BridgeError, "title required"):
+            telegram.setup_group(None)
+        secret.assert_not_called()
+
+
+class TwoAgentTests(GroupCase):
+    def test_a_side_in_two_agent_form_says_once_that_its_peer_is_not(self):
+        def told(*messages):
+            self.err.truncate(self.err.seek(0))
+            side = telegram.Telegram(Mock(), Binding("-5", "1"), iter(messages),
+                                     "MyBot", "OtherBot")
+            self.assertEqual(list(side.receive()), [])
+            return self.err.getvalue().count("Restart this side with --group")
+
+        self.assertEqual(told(msg(1, "a"), msg(1, "b")), 1)
+        # Not for a command, another room or a bot that only has the name.
+        self.assertEqual(told(msg(1, "/start"), msg(1, "a", room=-6), msg(2, "a")), 0)
+
+
 class ArgumentTests(GroupCase):
     def main(self, *argv, **env):
         env = {"AGENT_BRIDGE_TOKEN": TOKEN, **env}
@@ -177,14 +221,55 @@ class ArgumentTests(GroupCase):
         self.assertIn("$AGENT_BRIDGE_PEER is ignored", self.err.getvalue())
 
     def test_contradictions_are_refused(self):
-        for argv in (("--group", "--room-id", "-5", "--peer-id", "42"),
-                     ("--group", "--room-id", "-5", "--peer", "Other"),
-                     ("--group", "Title", "Other"),
-                     ("--group", "--channel", "tailcat", "--connect"),
-                     ("--master", "42", "--role", "worker", "--peer-id", "42"),
-                     ("--group", "--room-id", "-5", "--role", "master", "--master", "42")):
+        room = ("--group", "--room-id", "-5")
+        for reason, *argv in (
+                ("takes no peer", *room, "--peer-id", "42"),
+                ("takes no peer", *room, "--peer", "Other"),
+                ("takes no peer", *room, "Title", "Other"),
+                ("connect with --hub", "--group", "--channel", "tailcat", "--connect"),
+                ("--hub belongs to", *room, "--hub"),
+                ("--master needs", "--master", "42", "--role", "worker", "--peer-id", "42"),
+                ("--master needs", *room, "--role", "master", "--master", "42"),
+                ("--master needs", *room, "--master", "42")):
             with self.subTest(argv=argv):
-                self.refused(*argv)
+                self.err.truncate(self.err.seek(0))
+                self.assertIn(reason, self.refused(*argv))
+
+    def test_notes_go_to_stderr_without_a_terminal(self):
+        _, call = self.main("--group", "--room-id", "-5")
+        self.assertIs(call.kwargs["notes"], sys.stderr)
+
+    def test_its_own_id_is_no_master(self):
+        channel = Mock(bot_id="7")
+        with patch.dict(os.environ, {"AGENT_BRIDGE_TOKEN": TOKEN}, clear=True), \
+                patch("sys.argv", ["x", "--group", "--room-id", "-5", "--role",
+                                   "worker", "--master", "7"]), \
+                patch.object(telegram, "connect_group", return_value=channel), \
+                patch.object(cli, "run") as run:
+            self.assertEqual(cli.main(), 1)
+        run.assert_not_called()
+
+    def test_nothing_is_said_about_settings_that_are_not_there(self):
+        self.main("--group", "--room-id", "-5")
+        self.assertEqual(self.err.getvalue(), "")
+
+    def test_the_wizard_asks_only_a_worker_without_a_master(self):
+        channel = Mock(bot_id="7")
+        for argv, env, asked, master in (
+                (["--role", "worker"], {}, 1, "42"),
+                (["--role", "worker", "--master", "43"], {}, 0, "43"),
+                (["--role", "worker"], {"AGENT_BRIDGE_MASTER": "44"}, 0, "44"),
+                (["--role", "master"], {}, 0, None), ([], {}, 0, None)):
+            with self.subTest(argv=argv, env=env), \
+                    patch.dict(os.environ, env, clear=True), \
+                    patch("sys.argv", ["x", "--group", *argv]), \
+                    patch("sys.stdin", Mock(isatty=lambda: True)), \
+                    patch.object(telegram, "setup_group", return_value=channel), \
+                    patch("builtins.input", return_value=" 42 ") as ask, \
+                    patch.object(cli, "run", return_value=0) as run:
+                self.assertEqual(cli.main(), 0, self.err.getvalue())
+                self.assertEqual(ask.call_count, asked)
+                self.assertEqual(run.call_args.args[1].master, master)
 
     def test_without_a_terminal_the_room_is_required(self):
         self.assertIn("--room-id", self.refused("--group", AGENT_BRIDGE_PEER_ID="42"))

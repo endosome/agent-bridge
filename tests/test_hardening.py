@@ -115,6 +115,17 @@ class ClockTests(unittest.TestCase):
             api._note_time(Mock(headers=headers))
             self.assertEqual(api.clock_offset, -100.0)
 
+    def test_every_answer_sets_the_clock(self):
+        response = io.BytesIO(b'{"ok": true, "result": []}')
+        response.headers = {"Date": "Fri, 15 Jan 2027 08:00:00 GMT"}
+        api = BotAPI("1:" + "a" * 30)
+        self.assertEqual(api.clock_offset, 0.0)
+        with patch("agent_bridge.api.build_opener") as opener, \
+                patch("agent_bridge.api.time.time", return_value=NOW + 100):
+            opener.return_value.open.return_value = response
+            api.call("getUpdates")
+        self.assertEqual(api.clock_offset, -100.0)
+
 
 class ApiErrorTests(unittest.TestCase):
     def fail_with(self, failure):
@@ -128,7 +139,7 @@ class ApiErrorTests(unittest.TestCase):
         return HTTPError("u", code, "m", {}, io.BytesIO(body))
 
     def test_only_passing_failures_are_marked_transient(self):
-        for failure in (URLError("dns"), TimeoutError(), self.http(502),
+        for failure in (URLError("dns"), TimeoutError(), self.http(500), self.http(502),
                         self.http(429)):
             self.assertIsInstance(self.fail_with(failure), TransientError)
         for code in (400, 401, 403, 409):
@@ -405,6 +416,24 @@ class LoopProtectionTests(unittest.TestCase):
                 self.assertRaises(SystemExit):
             cli.main()
 
+    def test_zero_removes_the_limit(self):
+        for value, count in (("0", None), ("7", 7)):
+            with patch.object(sys, "argv", ["x", "--send-limit", value]), \
+                    patch.object(sys, "stdin", Mock(isatty=lambda: True)), \
+                    patch.dict(cli.CHANNELS, telegram=Mock()), \
+                    patch.object(cli, "run", return_value=0) as run:
+                self.assertEqual(cli.main(), 0)
+            limit = run.call_args.kwargs["limit"]
+            self.assertEqual(limit and limit.count, count)
+
+    def test_an_answer_counts_against_the_send_limit(self):
+        session = Session("master")
+        session.sends = RateLimit(20)
+        channel = Mock(binding=Binding("r", "p"))
+        channel.receive.return_value = iter([Message("r", "p", "!role worker")])
+        list(incoming(channel, session))
+        self.assertEqual(len(session.sends._times), 1)
+
 
 class ReviewTests(unittest.TestCase):
     """Found by the security and corner-case review."""
@@ -458,6 +487,18 @@ class ReviewTests(unittest.TestCase):
                     self.assertRaises(KeyboardInterrupt):
                 cli.run(channel, notes=io.StringIO(), limit=limit)
         self.assertIn("Not sent: two", err.getvalue())
+        self.assertNotIn("May not", err.getvalue())         # "one" was sent
+
+    def test_a_line_cut_off_inside_the_send_is_reported_as_unsure(self):
+        err = io.StringIO()
+        channel = Mock(binding=Binding("r", "p"))
+        channel.send.side_effect = [None, KeyboardInterrupt]
+        with patch("builtins.input", side_effect=["one", "two"]), \
+                contextlib.redirect_stderr(err), \
+                patch.object(cli, "listen", lambda *args, **kwargs: None), \
+                self.assertRaises(KeyboardInterrupt):
+            cli.run(channel, notes=io.StringIO(), limit=RateLimit(20))
+        self.assertEqual(err.getvalue(), "May not have been sent: two\n")
 
     def test_tailcat_gets_neither_secret_and_its_words_are_cleaned(self):
         with patch.dict(os.environ, {"AGENT_BRIDGE_TOKEN": "t",
@@ -535,6 +576,13 @@ class ResendTests(unittest.TestCase):
         with self.assertRaises(RateLimited):
             channel.send(Session("master").announcement(ack=True))
         self.assertEqual(api.call.call_count, 1)
+
+    def test_an_announcement_is_repeated(self):
+        api = Mock(call=Mock(side_effect=[RateLimited("429", 1), {}]))
+        channel = telegram.Telegram(api, Binding("-10", "42"), iter(()), "Me", "Peer")
+        with patch("time.sleep"), contextlib.redirect_stderr(io.StringIO()):
+            channel.send(Session("master").announcement())
+        self.assertEqual(api.call.call_count, 2)
 
     def test_any_other_failure_is_not_repeated(self):
         with self.assertRaises(TransientError):
