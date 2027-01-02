@@ -239,6 +239,9 @@ fn side(args: Vec<String>) -> Result<i32, String> {
     if remote != flags.has("--hub-key") {
         return Err("A side on another machine needs both --udp HOST:PORT and --hub-key.".into());
     }
+    if flags.all("--udp").len() > net::PATHS {
+        return Err("--udp may be given twice at most, for two paths.".into());
+    }
     if listen && flags.has("--udp") != flags.has("--peer-key") {
         return Err("A hub for other machines needs both --udp ADDRESS:PORT and --peer-key NAME=alien:...".into());
     }
@@ -271,9 +274,8 @@ fn side(args: Vec<String>) -> Result<i32, String> {
         sys::pin_to_core(core).map_err(|e| format!("Cannot pin to core {core}: {e}."))?;
     }
     let connector: side::Connector = if remote {
-        let address = flags.get("--udp").unwrap_or_default();
         let hub_key = net::public_key(flags.get("--hub-key").unwrap_or_default())?;
-        net::remote(address, hub_key)?
+        net::remote(flags.all("--udp"), hub_key)?
     } else {
         Box::new(move |join: &Join| ring_connect(&directory, join))
     };
@@ -349,8 +351,8 @@ fn hub(options: side::Options, flags: &Flags, directory: &Path, pin: Option<usiz
     sequencer.spin = options.spin;
     sequencer.keyed = keys.iter().map(|(name, _)| *name).collect();
     let door = sequencer.door();
-    if let Some(address) = flags.get("--udp") {
-        net::serve(address, keys, door.clone())?;
+    if flags.has("--udp") {
+        net::serve(flags.all("--udp"), keys, door.clone())?;
     }
     let (stop, bell) = sequencer.stopper();
     let thread = std::thread::spawn(move || {

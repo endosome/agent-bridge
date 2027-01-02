@@ -9,6 +9,10 @@
 //! Both ends are the same pump: records from one ring go out, records that
 //! arrive go into another. At the hub the pump is a side to the sequencer; on
 //! the other machine it is the hub to the side.
+//!
+//! With `--udp` given twice there are two paths, as the A and B lines of an
+//! exchange: each sealed packet goes out on both, and the first copy to arrive
+//! counts. The tunnel's own counter refuses the second.
 
 use crate::frame::*;
 use crate::hub::{Adopted, Door, SPIN_NS};
@@ -33,12 +37,16 @@ const PAYLOAD: usize = 1160; // fits a 1280-byte path with every header
 const WINDOW: u64 = 128; // packets on the way in one lane
 const SILENCE_NS: u64 = 20_000_000_000;
 const ACK_AFTER: u32 = 32;
+pub const PATHS: usize = 2;
+const PROBE_NS: u64 = 500_000_000;
+const PATH_SILENCE_NS: u64 = 3_000_000_000;
 
 const HELLO: u8 = 1;
 const DATA: u8 = 2;
 const STATUS: u8 = 3;
 const BYE: u8 = 4;
 const WELCOME_PACKET: u8 = 5;
+const PATH: u8 = 6; // sent on one path alone: proves where the peer is on it
 const FIRST: u8 = 1;
 const LAST: u8 = 2;
 const PACKET_HEAD: usize = 20;
@@ -115,56 +123,122 @@ pub fn genkey() -> Result<i32, String> {
 
 // ---- the encrypted tunnel --------------------------------------------------
 
-/// A WireGuard tunnel to one peer, and where that peer last spoke from.
+/// Where a datagram came from, and so where an answer goes.
+#[derive(Clone, Copy, PartialEq)]
+struct Route {
+    path: usize,
+    address: SocketAddr,
+}
+
+/// A WireGuard tunnel to one peer, and where that peer last spoke from on each
+/// path.
 struct Tunnel {
     tunn: Tunn,
     secret: StaticSecret,
     peer: PublicKey,
     index: u32,
-    address: Option<SocketAddr>,
+    label: String,
+    routes: [Option<Route>; PATHS],
+    heard: [u64; PATHS],
+    quiet: [bool; PATHS],
+    probed: u64,
+    reply: Option<(Vec<u8>, u64, usize)>, // the last handshake answer, when, and on which path
+}
+
+struct Path {
+    udp: UdpSocket,
+    loss: u64, // percent of packets dropped on purpose, for tests
 }
 
 struct Socket {
-    udp: UdpSocket,
-    loss: u64, // percent of packets dropped on purpose, for tests
+    paths: Vec<Path>,
+    turn: usize,
     seed: u64,
     out: Vec<u8>,
 }
 
 impl Socket {
-    fn new(udp: UdpSocket) -> io::Result<Socket> {
-        udp.set_nonblocking(true)?;
-        let loss = std::env::var("AGENT_BRIDGE_ALIEN_TEST_LOSS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
-        Ok(Socket { udp, loss, seed: sys::random_u64() | 1, out: vec![0; 2048] })
+    fn new(sockets: Vec<UdpSocket>) -> io::Result<Socket> {
+        // One number for every path, or one for each: 100,0.
+        let loss = std::env::var("AGENT_BRIDGE_ALIEN_TEST_LOSS").unwrap_or_default();
+        let loss: Vec<u64> = loss.split(',').map(|part| part.parse().unwrap_or(0)).collect();
+        let mut paths = Vec::new();
+        for (index, udp) in sockets.into_iter().enumerate() {
+            udp.set_nonblocking(true)?;
+            paths.push(Path { udp, loss: *loss.get(index).unwrap_or(&loss[0]) });
+        }
+        Ok(Socket { paths, turn: 0, seed: sys::random_u64() | 1, out: vec![0; 2048] })
     }
 
-    fn put(&mut self, data_length: usize, to: SocketAddr) {
-        if self.loss > 0 {
+    fn watch(&self, poll: &Poll) -> io::Result<()> {
+        self.paths.iter().try_for_each(|path| poll.add(path.udp.as_raw_fd(), SOCKET))
+    }
+
+    /// The next datagram of any path, each path in its turn.
+    fn take(&mut self, buffer: &mut [u8]) -> Option<(usize, Route)> {
+        for _ in 0..self.paths.len() {
+            self.turn = (self.turn + 1) % self.paths.len();
+            if let Ok((length, address)) = self.paths[self.turn].udp.recv_from(buffer) {
+                return Some((length, Route { path: self.turn, address }));
+            }
+        }
+        None
+    }
+
+    fn put(&mut self, length: usize, to: &Route) {
+        let path = &self.paths[to.path];
+        if path.loss > 0 {
             self.seed ^= self.seed << 13;
             self.seed ^= self.seed >> 7;
             self.seed ^= self.seed << 17;
-            if self.seed % 100 < self.loss {
+            if self.seed % 100 < path.loss {
                 return;
             }
         }
         // A packet that cannot be sent is a lost packet; it is asked for again.
-        let _ = self.udp.send_to(&self.out[..data_length], to);
+        let _ = path.udp.send_to(&self.out[..length], to.address);
     }
 }
 
 impl Tunnel {
-    fn new(secret: StaticSecret, peer: PublicKey, index: u32) -> Tunnel {
+    fn new(secret: StaticSecret, peer: PublicKey, index: u32, label: String) -> Tunnel {
         let tunn = Tunn::new(secret.clone(), peer, None, Some(10), index, None);
-        Tunnel { tunn, secret, peer, index, address: None }
+        Tunnel {
+            tunn,
+            secret,
+            peer,
+            index,
+            label,
+            routes: [None; PATHS],
+            heard: [0; PATHS],
+            quiet: [false; PATHS],
+            probed: 0,
+            reply: None,
+        }
     }
 
     fn renew(&mut self) {
         self.tunn = Tunn::new(self.secret.clone(), self.peer, None, Some(10), self.index, None);
     }
 
-    /// Seals one packet of ours and sends it. Without a session this starts the
-    /// handshake, and the packet follows it.
-    fn send(&mut self, socket: &mut Socket, packet: &[u8]) {
+    /// An authentic packet came this way, so this is where the peer is now.
+    fn learn(&mut self, from: Route) {
+        self.routes[from.path] = Some(from);
+        self.heard[from.path] = sys::now_ns();
+    }
+
+    /// Sends what was sealed into `socket.out` on every known path.
+    fn put(&self, socket: &mut Socket, length: usize) {
+        if length > 0 {
+            for route in self.routes.iter().flatten() {
+                socket.put(length, route);
+            }
+        }
+    }
+
+    /// Seals one packet of ours into `socket.out`. Without a session this makes the
+    /// handshake instead, and the packet follows it.
+    fn seal(&mut self, socket: &mut Socket, packet: &[u8]) -> usize {
         let total = IP_HEAD + packet.len();
         let mut inner = [0u8; IP_HEAD + PACKET_HEAD + PAYLOAD];
         inner[0] = 0x45;
@@ -173,64 +247,102 @@ impl Tunnel {
         inner[9] = 253; // an experimental protocol number
         inner[12..20].copy_from_slice(&[10, 0, 0, 1, 10, 0, 0, 2]);
         inner[IP_HEAD..total].copy_from_slice(packet);
-        let mut out = std::mem::take(&mut socket.out);
-        let length = match self.tunn.encapsulate(&inner[..total], &mut out) {
+        match self.tunn.encapsulate(&inner[..total], &mut socket.out) {
             TunnResult::WriteToNetwork(data) => data.len(),
             _ => 0,
-        };
-        socket.out = out;
-        if let (true, Some(address)) = (length > 0, self.address) {
-            socket.put(length, address);
         }
+    }
+
+    fn send(&mut self, socket: &mut Socket, packet: &[u8]) {
+        let length = self.seal(socket, packet);
+        self.put(socket, length);
     }
 
     /// Opens a datagram. Gives back our packet if there was one in it.
-    fn receive(&mut self, socket: &mut Socket, datagram: &[u8], from: SocketAddr) -> Option<Vec<u8>> {
-        let mut out = std::mem::take(&mut socket.out);
-        let mut got = None;
+    fn receive(&mut self, socket: &mut Socket, datagram: &[u8], from: Route) -> Option<Vec<u8>> {
+        const HANDSHAKE: u8 = 1; // WireGuard's type of a first message
         let mut input = datagram;
         loop {
-            match self.tunn.decapsulate(Some(from.ip()), input, &mut out) {
+            match self.tunn.decapsulate(Some(from.address.ip()), input, &mut socket.out) {
                 TunnResult::WriteToNetwork(data) => {
                     let length = data.len();
-                    socket.out = out;
-                    // A handshake answer goes where the question came from.
-                    socket.put(length, from);
-                    out = std::mem::take(&mut socket.out);
+                    if datagram.first() == Some(&HANDSHAKE) {
+                        self.reply = Some((data.to_vec(), sys::now_ns(), from.path));
+                    }
+                    // An answer goes where the question came from, and on the other
+                    // path too if that one is known.
+                    socket.put(length, &from);
+                    for route in self.routes.iter().flatten().filter(|route| route.path != from.path) {
+                        socket.put(length, route);
+                    }
                     input = &[];
                 }
                 TunnResult::WriteToTunnelV4(data, _) => {
-                    // Authentic, so this is where the peer is now.
-                    self.address = Some(from);
-                    got = data.get(IP_HEAD..).map(<[u8]>::to_vec);
-                    break;
+                    let got = data.get(IP_HEAD..).map(<[u8]>::to_vec);
+                    self.learn(from);
+                    return got;
                 }
                 TunnResult::Done => {
-                    if !datagram.is_empty() && input.is_empty() {
-                        self.address.get_or_insert(from);
+                    if !datagram.is_empty() && input.is_empty() && self.routes[from.path].is_none() {
+                        self.learn(from);
                     }
-                    break;
+                    return None;
                 }
-                _ => break,
+                _ => {
+                    // The second copy of a question that was answered on the other
+                    // path. That path may be dead on the way back: answer here too.
+                    if datagram.first() == Some(&HANDSHAKE) {
+                        if let Some((data, at, _)) = self.reply.take_if(|(_, _, path)| *path != from.path) {
+                            if sys::now_ns() - at < 1_000_000_000 {
+                                socket.out[..data.len()].copy_from_slice(&data);
+                                socket.put(data.len(), &from);
+                            }
+                        }
+                    }
+                    return None;
+                }
             }
         }
-        socket.out = out;
-        got
     }
 
     fn tick(&mut self, socket: &mut Socket) {
-        let mut out = std::mem::take(&mut socket.out);
-        let (length, expired) = match self.tunn.update_timers(&mut out) {
+        let (length, expired) = match self.tunn.update_timers(&mut socket.out) {
             TunnResult::WriteToNetwork(data) => (data.len(), false),
             TunnResult::Err(_) => (0, true),
             _ => (0, false),
         };
-        socket.out = out;
-        if let (true, Some(address)) = (length > 0, self.address) {
-            socket.put(length, address);
-        }
+        self.put(socket, length);
         if expired {
             self.renew();
+        }
+    }
+
+    /// With two paths: a packet on each alone. A copy that comes second is refused
+    /// unread, so without this the slower path would teach its receiver nothing.
+    fn probe(&mut self, socket: &mut Socket, now: u64) {
+        if socket.paths.len() < 2 || now - self.probed < PROBE_NS {
+            return;
+        }
+        self.probed = now;
+        for route in self.routes.into_iter().flatten() {
+            let length = self.seal(socket, &packet(PATH, 0, 0, 0, 0, &[]));
+            if length > 0 {
+                socket.put(length, &route);
+            }
+        }
+        if self.heard.iter().all(|heard| now.saturating_sub(*heard) > PATH_SILENCE_NS) {
+            return; // not one path: the link's own silence deals with that
+        }
+        for path in 0..socket.paths.len() {
+            if self.heard[path] == 0 {
+                self.heard[path] = now;
+            }
+            let quiet = now.saturating_sub(self.heard[path]) > PATH_SILENCE_NS;
+            if quiet != self.quiet[path] {
+                self.quiet[path] = quiet;
+                let what = if quiet { "is silent. The other path carries on." } else { "is back." };
+                eprintln!("Path {} to {} {what}", path + 1, self.label);
+            }
         }
     }
 }
@@ -501,27 +613,36 @@ struct Remote {
 }
 
 /// The network thread of a hub.
-pub fn serve(address: &str, keys: Vec<(Name, [u8; 32])>, door: Door) -> Result<(), String> {
+pub fn serve(addresses: &[String], keys: Vec<(Name, [u8; 32])>, door: Door) -> Result<(), String> {
     let secret = private_key()?;
     let public = PublicKey::from(&secret);
-    let udp = UdpSocket::bind(address).map_err(|e| format!("Cannot listen on {address}: {e}."))?;
-    let local = udp.local_addr().map_err(|e| e.to_string())?;
-    eprintln!("Listening for other machines on udp {local}.");
-    eprintln!("Their side: --udp <this machine>:{} --hub-key alien:{}", local.port(), hex(public.as_bytes()));
-    let mut socket = Socket::new(udp).map_err(|e| e.to_string())?;
+    let mut sockets = Vec::new();
+    let mut theirs = String::new();
+    for address in addresses {
+        let udp = UdpSocket::bind(address).map_err(|e| format!("Cannot listen on {address}: {e}."))?;
+        let local = udp.local_addr().map_err(|e| e.to_string())?;
+        eprintln!("Listening for other machines on udp {local}.");
+        theirs += &match local.ip().is_unspecified() {
+            true => format!("--udp <this machine>:{} ", local.port()),
+            false => format!("--udp {local} "),
+        };
+        sockets.push(udp);
+    }
+    eprintln!("Their side: {theirs}--hub-key alien:{}", hex(public.as_bytes()));
+    let mut socket = Socket::new(sockets).map_err(|e| e.to_string())?;
     let mut remotes: Vec<Remote> = keys
         .into_iter()
         .enumerate()
         .map(|(index, (name, key))| Remote {
             name,
-            tunnel: Tunnel::new(secret.clone(), PublicKey::from(key), index as u32 + 1),
+            tunnel: Tunnel::new(secret.clone(), PublicKey::from(key), index as u32 + 1, name.to_string()),
             link: None,
             instance: 0,
             replaced: Vec::new(),
         })
         .collect();
     let mut poll = Poll::new().map_err(|e| e.to_string())?;
-    poll.add(socket.udp.as_raw_fd(), SOCKET).map_err(|e| e.to_string())?;
+    socket.watch(&poll).map_err(|e| e.to_string())?;
 
     let thread = std::thread::spawn(move || {
         let mut buffer = vec![0u8; 2048];
@@ -529,7 +650,7 @@ pub fn serve(address: &str, keys: Vec<(Name, [u8; 32])>, door: Door) -> Result<(
         let (mut last_work, mut ticked, mut leaving) = (0u64, 0u64, None::<u64>);
         loop {
             let mut worked = false;
-            while let Ok((length, from)) = socket.udp.recv_from(&mut buffer) {
+            while let Some((length, from)) = socket.take(&mut buffer) {
                 worked = true;
                 let datagram = &buffer[..length];
                 let which = match Tunn::parse_incoming_packet(datagram) {
@@ -546,6 +667,9 @@ pub fn serve(address: &str, keys: Vec<(Name, [u8; 32])>, door: Door) -> Result<(
                 let Some(remote) = which.and_then(|index| remotes.get_mut(index)) else { continue };
                 let Some(data) = remote.tunnel.receive(&mut socket, datagram, from) else { continue };
                 let Some(parsed) = parse(&data) else { continue };
+                if parsed.kind == PATH {
+                    continue; // where it came from is all it says
+                }
                 if parsed.kind == HELLO {
                     greet(remote, &mut socket, &door, &poll, &parsed);
                     continue;
@@ -583,6 +707,7 @@ pub fn serve(address: &str, keys: Vec<(Name, [u8; 32])>, door: Door) -> Result<(
                     }
                 }
                 link.tick(&mut remote.tunnel, &mut socket, now);
+                remote.tunnel.probe(&mut socket, now);
                 let silent = now.saturating_sub(link.heard) > SILENCE_NS;
                 if silent || (gone && !link.end.input.waiting() && !link.unsettled()) || (gone && closed == CLOSED_SLOW)
                 {
@@ -697,24 +822,27 @@ struct Ask {
 
 /// For a side whose hub is on another machine: the connector, which hands each
 /// new connection to a network thread that plays the hub to it.
-pub fn remote(address: &str, hub_key: [u8; 32]) -> Result<Connector, String> {
+pub fn remote(addresses: &[String], hub_key: [u8; 32]) -> Result<Connector, String> {
     let secret = private_key()?;
-    let target = address
-        .to_socket_addrs()
-        .ok()
-        .and_then(|mut found| found.next())
-        .ok_or_else(|| format!("Cannot resolve {address}. Use HOST:PORT."))?;
-    let local = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-    let udp = UdpSocket::bind(local).map_err(|e| e.to_string())?;
-    let socket = Socket::new(udp).map_err(|e| e.to_string())?;
+    let mut tunnel = Tunnel::new(secret, PublicKey::from(hub_key), 1, "the hub".into());
+    let mut sockets = Vec::new();
+    for (path, address) in addresses.iter().enumerate() {
+        let target = address
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut found| found.next())
+            .ok_or_else(|| format!("Cannot resolve {address}. Use HOST:PORT."))?;
+        let local = if target.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+        sockets.push(UdpSocket::bind(local).map_err(|e| e.to_string())?);
+        tunnel.routes[path] = Some(Route { path, address: target });
+    }
+    let socket = Socket::new(sockets).map_err(|e| e.to_string())?;
     let (send, receive) = std::sync::mpsc::channel::<Ask>();
     let wake = Arc::new(sys::eventfd().map_err(|e| e.to_string())?);
-    let mut tunnel = Tunnel::new(secret, PublicKey::from(hub_key), 1);
-    tunnel.address = Some(target);
     {
         let wake = wake.clone();
         let poll = Poll::new().map_err(|e| e.to_string())?;
-        poll.add(socket.udp.as_raw_fd(), SOCKET).map_err(|e| e.to_string())?;
+        socket.watch(&poll).map_err(|e| e.to_string())?;
         poll.add(wake.as_raw_fd(), WAKE).map_err(|e| e.to_string())?;
         let thread = std::thread::spawn(move || dial(tunnel, socket, poll, receive, &wake));
         if let Ok(mut slot) = THREAD.lock() {
@@ -766,7 +894,7 @@ fn dial(mut tunnel: Tunnel, mut socket: Socket, mut poll: Poll, asks: Receiver<A
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
-        while let Ok((length, from)) = socket.udp.recv_from(&mut buffer) {
+        while let Some((length, from)) = socket.take(&mut buffer) {
             worked = true;
             let Some(data) = tunnel.receive(&mut socket, &buffer[..length], from) else { continue };
             let Some(parsed) = parse(&data) else { continue };
@@ -839,6 +967,9 @@ fn dial(mut tunnel: Tunnel, mut socket: Socket, mut poll: Poll, asks: Receiver<A
                 return;
             }
         }
+        if link.is_some() || greeting.is_some() {
+            tunnel.probe(&mut socket, now);
+        }
         if now - ticked > 100_000_000 {
             ticked = now;
             tunnel.tick(&mut socket);
@@ -874,8 +1005,8 @@ mod tests {
         let end = End::accept(theirs, 1).unwrap();
         let (_, mut far) = End::joined(&mine).unwrap().unwrap();
         let mut link = Link::new(end, 5);
-        let mut socket = Socket::new(UdpSocket::bind("127.0.0.1:0").unwrap()).unwrap();
-        let mut tunnel = Tunnel::new(StaticSecret::from([1; 32]), PublicKey::from([2; 32]), 1);
+        let mut socket = Socket::new(vec![UdpSocket::bind("127.0.0.1:0").unwrap()]).unwrap();
+        let mut tunnel = Tunnel::new(StaticSecret::from([1; 32]), PublicKey::from([2; 32]), 1, "x".into());
 
         let number = |n: u64| n.to_le_bytes().to_vec();
         let mut status = [number(1), vec![0, 0, 0, 0]].concat();

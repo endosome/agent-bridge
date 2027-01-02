@@ -8,12 +8,14 @@ import atexit
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -680,13 +682,39 @@ def free_port():
         return probe.getsockname()[1]
 
 
+class Relay:
+    """One network path: passes datagrams on, in the directions that are open."""
+
+    def __init__(self, port):
+        self.hub, self.up, self.down = ("127.0.0.1", port), True, True
+        self.near, self.far = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in "ab")
+        for end in (self.near, self.far):
+            end.bind(("127.0.0.1", 0))
+        self.port, self.side = self.near.getsockname()[1], None
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def run(self):
+        while True:
+            for end in select.select([self.near, self.far], [], [])[0]:
+                try:
+                    data, sender = end.recvfrom(2048)
+                    if end is self.near:
+                        self.side = sender
+                        if self.up:
+                            self.far.sendto(data, self.hub)
+                    elif self.down and self.side:
+                        self.near.sendto(data, self.side)
+                except OSError:
+                    pass            # nobody listens there yet
+
+
 class Network(Commands):
     """Gear 2 over loopback: the remote side has its own socket directory and
     key, as a second machine would."""
 
     def setUp(self):
         super().setUp()
-        self.port = free_port()
+        self.port, self.ports = free_port(), None
         self.keys = {name: self.key(name) for name in ("hub", "rem", "far")}
         self.hub_args = ["--udp", f"127.0.0.1:{self.port}",
                          "--peer-key", f"rem={self.keys['rem'][1]}",
@@ -712,8 +740,9 @@ class Network(Commands):
 
     def remote(self, name, role="worker", master="hub", extra=(), **env):
         args = ["--channel", "alien", "--connect", "--no-stdin",
-                "--udp", f"127.0.0.1:{self.port}", "--hub-key", self.keys["hub"][1],
-                "--role", role]
+                "--hub-key", self.keys["hub"][1], "--role", role]
+        for port in self.ports or [self.port]:
+            args += ["--udp", f"127.0.0.1:{port}"]
         if master:
             args += ["--master", master]
         side = self.spawn(args + list(extra), self.machine(name, **env))
@@ -826,6 +855,52 @@ class Network(Commands):
 
         until(heard, 60, "the newer side to hear")
         self.assertIsNone(second.status, second.dump())
+
+    def two_paths(self):
+        """A second address at the hub, and a relay that can be cut on each path."""
+        second = free_port()
+        self.hub_args += ["--udp", f"127.0.0.1:{second}"]
+        relays = [Relay(self.port), Relay(second)]
+        self.ports = [relay.port for relay in relays]
+        return relays
+
+    def test_two_paths_and_one_of_them_dead_from_the_start(self):
+        self.two_paths()
+        self.exchange(loss="100,0")
+
+    def test_two_paths_that_both_lose_packets(self):
+        self.two_paths()
+        self.exchange(loss="30,30")
+
+    def test_a_first_path_that_works_only_towards_the_hub(self):
+        # The hub's answer to the handshake is lost there: it must use the other.
+        self.two_paths()[0].down = False
+        self.exchange()
+
+    def test_a_path_that_dies_and_comes_back(self):
+        first, second = self.two_paths()
+        hub, rem = self.hub(), self.remote("rem")
+        for dead, number in ((first, 1), (second, 2)):
+            time.sleep(1.5)             # both are known to both ends by now
+            dead.up = dead.down = False
+            began = time.monotonic()
+            self.cmd("hub", "send", f"rem ?x{number} there")
+            self.assertEqual(self.far_recv("rem"), f"[hub] (DIRECTIVE) ?x{number} there\n")
+            self.far_cmd("rem", "send", f"hub =x{number} yes")
+            self.assertEqual(self.recv("hub", 10), f"[rem] (suggestion) =x{number} yes\n")
+            self.assertLess(time.monotonic() - began, 3, "a dead path delayed a line")
+            hub.expect(f"Path {number} to rem is silent", "err")
+            rem.expect(f"Path {number} to the hub is silent", "err")
+            dead.up = dead.down = True
+            hub.expect(f"Path {number} to rem is back", "err")
+            rem.expect(f"Path {number} to the hub is back", "err")
+        self.assertNotIn("Joining again", rem.err)
+
+    def test_at_most_two_paths(self):
+        side = self.spawn(["--channel", "alien", "--connect", "--hub-key", self.keys["hub"][1],
+                           *["--udp", "127.0.0.1:9"] * 3], self.machine("rem"))
+        self.assertEqual(side.wait(), 1)
+        self.assertIn("at most", side.err)
 
     def test_an_unlisted_key_reaches_nothing(self):
         self.hub()

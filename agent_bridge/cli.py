@@ -267,7 +267,8 @@ def _alien_options(parser) -> None:
         "--cargo-out": "directory for files that may leave",
         "--cargo-in": "directory for files that arrive",
         "--room-name": "which hub on this machine; default if not given",
-        "--udp": "hub: ADDRESS:PORT to listen on for other machines; connect: HOST:PORT",
+        "--udp": "hub: ADDRESS:PORT to listen on for other machines; connect: HOST:PORT. "
+                 "Twice, on both sides: every packet takes two paths",
         "--hub-key": "connect from another machine: the hub's alien: public key",
         "--slang-file": "hub: where coined phrases are saved",
         "--pin-core": "keep the main thread on this core",
@@ -275,7 +276,7 @@ def _alien_options(parser) -> None:
         "--spin": "never sleep: a processor core for the shortest wait",
     }
     for flag, value in ALIEN_OPTIONS:
-        if flag == "--dialect":
+        if flag in ("--dialect", "--udp"):
             group.add_argument(flag, action="append", help=helps[flag])
         elif value:
             group.add_argument(flag, help=helps[flag])
