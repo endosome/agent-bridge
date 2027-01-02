@@ -324,9 +324,12 @@ Each ends with a test. What misses its number is changed or removed.
 3. **Own encrypted transport.** Recommended: yes, WireGuard's protocol from an existing
    library, with an outside review. Until phase 5, alien is for one machine.
 4. **The tool server.** Recommended: yes. The README says today that there is no
-   integration with an agent's session, and this would be the first.
+   integration with an agent's session, and this would be the first. **Decided
+   2027-01-02: kept,** whatever its time turns out to be; see Status.
 5. **Spinning.** Recommended: 200 microseconds after traffic, then sleep. Spinning
    always wakes faster and costs a CPU core for each side and one for the hub.
+   **Decided 2027-01-02: sleep by default,** `--spin` for who wants it. It saves about
+   40 µs where the work takes seconds, and on a busy machine it was slower.
 6. **Gear 3.** Recommended: decide after phase 5. It needs root, and your machines
    under WSL cannot use it.
 7. **The changed rules above.** Recommended: accept all eight, on this channel only.
@@ -374,6 +377,9 @@ One was published for GotaTun, Mullvad's fork, which is not this library.
   each line, and the hub's path was not measured.
 - `--spin`, on a side or on `serve`, never sleeps and takes a core (decision 5 names
   the choice). The default stays 200 µs.
+- The tool server stays although its target is missed or unsettled: an agent without a
+  shell can use it, and starting a program for each call costs more (2.8 ms at the
+  median here) than the whole of its way.
 - Exit status 4: not known whether a line was sent.
 - The hub reads typed input only once another agent is there, as tailcat does.
 - The tool server's `recv` and `ask` wait 45 s if no time is given.
@@ -414,8 +420,8 @@ Python client, whose own cost is a large part of them. A compiled client
 (`alien-measure/tool.py`) was run only on a loaded machine. Its medians: by default
 566 to 1157 µs; with `--spin` and a sleeping client 221, 262 and 511 µs; with a
 spinning client 162, 187 and 227 µs (loads 10 to 20). At a load of 25 spinning took
-18 to 28 ms, against 1 to 2 ms sleeping. Measure it on a quiet machine before deciding
-whether it misses. The program's own stages add to about 17 µs; the rest is crossing
+18 to 28 ms, against 1 to 2 ms sleeping. Whether it misses needs a quiet
+machine; nothing depends on it any more. The program's own stages add to about 17 µs; the rest is crossing
 between processes.
 
 ### Trials

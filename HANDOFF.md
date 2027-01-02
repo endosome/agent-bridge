@@ -126,8 +126,9 @@ trials. Read that first.
 1. **On a quiet machine,** time the tool server and a line on real tailcat, and repeat
    gear 2: [docs/alien-measure](docs/alien-measure/README.md). Put the figures in Status.
    Gear 3 needs two machines with real network cards.
-2. **Ask the maintainer:** keep sleeping by default with `--spin` offered, or have the
-   hub spin? Keep the tool server, if it still misses 200 µs?
+
+Decided on 2027-01-02, so do not ask again: sides and hub sleep by default, with `--spin`
+offered, and the tool server stays. The plan gives the reasons.
 
 ### Only the maintainer can do
 
